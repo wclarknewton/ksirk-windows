@@ -11,6 +11,7 @@ set(KSIRK_CORE_SOURCES
     src/dice.cpp
     src/game_engine.cpp
     src/map_mask.cpp
+    src/serialization.cpp
     src/world_definition.cpp
 )
 

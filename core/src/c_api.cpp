@@ -3,6 +3,7 @@
 #include "ksirk_core/ai_controller.hpp"
 #include "ksirk_core/game_engine.hpp"
 #include "ksirk_core/map_mask.hpp"
+#include "ksirk_core/serialization.hpp"
 #include "ksirk_core/world_definition.hpp"
 
 #include <filesystem>
@@ -47,10 +48,11 @@ void ksirk_engine_destroy(KsirkEngineHandle* handle)
     delete handle;
 }
 
-int32_t ksirk_engine_start_from_world_file(
+int32_t ksirk_engine_start_game_ex(
     KsirkEngineHandle* handle,
     const char* world_desktop_utf8,
     const char* const* player_names,
+    const int32_t* player_is_ai,
     int32_t player_count,
     int32_t use_goals,
     uint32_t seed)
@@ -69,6 +71,7 @@ int32_t ksirk_engine_start_from_world_file(
     for (int32_t i = 0; i < player_count; ++i) {
         ksirk::core::PlayerConfig cfg;
         cfg.name = player_names[i] ? player_names[i] : ("Player " + std::to_string(i + 1));
+        cfg.isAI = (player_is_ai != nullptr) ? (player_is_ai[i] != 0) : false;
         if (!loaded.world.nationalities.empty()) {
             cfg.nationality = loaded.world.nationalities[static_cast<std::size_t>(i) % loaded.world.nationalities.size()].name;
         }
@@ -76,6 +79,18 @@ int32_t ksirk_engine_start_from_world_file(
     }
 
     return handle->engine.startNewGame(std::move(loaded.world), players, use_goals != 0, seed) ? 1 : 0;
+}
+
+int32_t ksirk_engine_start_from_world_file(
+    KsirkEngineHandle* handle,
+    const char* world_desktop_utf8,
+    const char* const* player_names,
+    int32_t player_count,
+    int32_t use_goals,
+    uint32_t seed)
+{
+    return ksirk_engine_start_game_ex(
+        handle, world_desktop_utf8, player_names, nullptr, player_count, use_goals, seed);
 }
 
 KsirkPhase ksirk_engine_get_phase(const KsirkEngineHandle* handle)
@@ -96,9 +111,19 @@ int32_t ksirk_engine_get_winner(const KsirkEngineHandle* handle)
     return handle ? handle->engine.winnerPlayerId() : -1;
 }
 
+int32_t ksirk_engine_get_turn_number(const KsirkEngineHandle* handle)
+{
+    return handle ? handle->engine.turnNumber() : 0;
+}
+
 int32_t ksirk_engine_get_country_count(const KsirkEngineHandle* handle)
 {
     return handle ? static_cast<int32_t>(handle->engine.countries().size()) : 0;
+}
+
+int32_t ksirk_engine_get_player_count(const KsirkEngineHandle* handle)
+{
+    return handle ? static_cast<int32_t>(handle->engine.players().size()) : 0;
 }
 
 int32_t ksirk_engine_get_player_available_armies(const KsirkEngineHandle* handle, int32_t player_id)
@@ -107,6 +132,75 @@ int32_t ksirk_engine_get_player_available_armies(const KsirkEngineHandle* handle
         return -1;
     }
     return static_cast<int32_t>(handle->engine.players()[static_cast<std::size_t>(player_id)].availableArmies);
+}
+
+int32_t ksirk_engine_get_world_info(
+    const KsirkEngineHandle* handle,
+    KsirkWorldInfoC* out_info)
+{
+    if (!handle || !out_info || handle->engine.world().countries.empty()) {
+        return 0;
+    }
+    const auto& w = handle->engine.world();
+    out_info->width = w.width;
+    out_info->height = w.height;
+    out_info->country_count = static_cast<int32_t>(w.countries.size());
+    out_info->continent_count = static_cast<int32_t>(w.continents.size());
+    out_info->name = w.name.c_str();
+    out_info->pool_svg_rel_path = w.poolSvgRelativePath.c_str();
+    out_info->map_mask_rel_path = w.mapMaskRelativePath.c_str();
+    return 1;
+}
+
+int32_t ksirk_engine_get_player_info(
+    const KsirkEngineHandle* handle,
+    int32_t player_id,
+    KsirkPlayerInfoC* out_info)
+{
+    if (!handle || !out_info || player_id < 0
+        || static_cast<std::size_t>(player_id) >= handle->engine.players().size()) {
+        return 0;
+    }
+    const auto& p = handle->engine.players()[static_cast<std::size_t>(player_id)];
+    out_info->id = p.id;
+    out_info->is_ai = p.isAI ? 1 : 0;
+    out_info->alive = p.alive ? 1 : 0;
+    out_info->available_armies = p.availableArmies;
+    out_info->owned_countries = handle->engine.countOwnedCountries(p.id);
+    out_info->name = p.name.c_str();
+    out_info->nationality = p.nationality.c_str();
+    out_info->goal_description = p.goal.definition.description.c_str();
+    return 1;
+}
+
+int32_t ksirk_engine_get_invasion_info(
+    const KsirkEngineHandle* handle,
+    KsirkInvasionInfoC* out_info)
+{
+    if (!handle || !out_info) {
+        return 0;
+    }
+    out_info->from_country_index = handle->engine.pendingInvasionFrom();
+    out_info->to_country_index = handle->engine.pendingInvasionTo();
+    out_info->min_armies = handle->engine.minInvasionArmies();
+    out_info->max_armies = handle->engine.maxInvasionArmies();
+    return handle->engine.phase() == ksirk::core::GamePhase::Invade ? 1 : 0;
+}
+
+int32_t ksirk_engine_can_attack(
+    const KsirkEngineHandle* handle,
+    int32_t from_country_index,
+    int32_t to_country_index)
+{
+    return (handle && handle->engine.canAttack(from_country_index, to_country_index)) ? 1 : 0;
+}
+
+int32_t ksirk_engine_can_shift(
+    const KsirkEngineHandle* handle,
+    int32_t from_country_index,
+    int32_t to_country_index)
+{
+    return (handle && handle->engine.canShift(from_country_index, to_country_index)) ? 1 : 0;
 }
 
 int32_t ksirk_engine_get_country_info(
@@ -266,6 +360,38 @@ int32_t ksirk_engine_ai_play_turn(KsirkEngineHandle* handle)
         return 0;
     }
     return handle->ai.playTurn(handle->engine);
+}
+
+int32_t ksirk_engine_save_file(
+    const KsirkEngineHandle* handle,
+    const char* save_path_utf8)
+{
+    if (!handle || !save_path_utf8) {
+        return 0;
+    }
+    auto res = ksirk::core::saveGameToFile(handle->engine, std::filesystem::path(save_path_utf8));
+    return res.ok ? 1 : 0;
+}
+
+int32_t ksirk_engine_load_file(
+    KsirkEngineHandle* handle,
+    const char* world_desktop_utf8,
+    const char* save_path_utf8,
+    uint32_t seed)
+{
+    if (!handle || !world_desktop_utf8 || !save_path_utf8) {
+        return 0;
+    }
+    auto worldRes = ksirk::core::loadWorldDefinition(std::filesystem::path(world_desktop_utf8));
+    if (!worldRes.ok) {
+        return 0;
+    }
+    auto res = ksirk::core::loadGameFromFile(
+        handle->engine,
+        worldRes.world,
+        std::filesystem::path(save_path_utf8),
+        seed);
+    return res.ok ? 1 : 0;
 }
 
 } // extern "C"

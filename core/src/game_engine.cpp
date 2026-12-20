@@ -525,4 +525,65 @@ bool GameEngine::endTurn()
     return true;
 }
 
+GameEngine::Snapshot GameEngine::exportSnapshot() const
+{
+    Snapshot snap;
+    snap.phase = m_phase;
+    snap.currentPlayerId = m_currentPlayerId;
+    snap.winnerPlayerId = m_winnerPlayerId;
+    snap.turnNumber = m_turnNumber;
+    snap.useGoals = m_useGoals;
+    snap.shiftedThisTurn = m_shiftedThisTurn;
+    snap.invasionFrom = m_invasionFrom;
+    snap.invasionTo = m_invasionTo;
+    snap.minInvasionArmies = m_minInvasionArmies;
+    snap.players = m_players;
+    snap.countries = m_countries;
+    return snap;
+}
+
+bool GameEngine::restoreSnapshot(
+    WorldDefinition world,
+    const Snapshot& snapshot,
+    std::optional<std::uint32_t> seed)
+{
+    if (world.countries.empty()
+        || snapshot.countries.size() != world.countries.size()
+        || snapshot.players.size() < 2) {
+        return false;
+    }
+
+    for (std::size_t i = 0; i < snapshot.countries.size(); ++i) {
+        const auto& c = snapshot.countries[i];
+        if (c.countryIndex != static_cast<int>(i)) {
+            return false;
+        }
+        if (c.ownerPlayerId < 0 || static_cast<std::size_t>(c.ownerPlayerId) >= snapshot.players.size()) {
+            return false;
+        }
+    }
+
+    m_world = std::move(world);
+    m_phase = snapshot.phase;
+    m_currentPlayerId = snapshot.currentPlayerId;
+    m_winnerPlayerId = snapshot.winnerPlayerId;
+    m_turnNumber = snapshot.turnNumber;
+    m_useGoals = snapshot.useGoals;
+    m_shiftedThisTurn = snapshot.shiftedThisTurn;
+    m_invasionFrom = snapshot.invasionFrom;
+    m_invasionTo = snapshot.invasionTo;
+    m_minInvasionArmies = snapshot.minInvasionArmies;
+    m_players = snapshot.players;
+    m_countries = snapshot.countries;
+
+    if (seed.has_value()) {
+        m_dice = Dice(*seed);
+    }
+
+    if (m_observer) {
+        m_observer->onPhaseChanged(m_phase, m_currentPlayerId);
+    }
+    return true;
+}
+
 } // namespace ksirk::core

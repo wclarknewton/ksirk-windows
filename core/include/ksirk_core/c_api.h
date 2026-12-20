@@ -40,6 +40,34 @@ typedef struct KsirkCountryInfo {
     double central_y;
 } KsirkCountryInfo;
 
+typedef struct KsirkWorldInfoC {
+    int32_t width;
+    int32_t height;
+    int32_t country_count;
+    int32_t continent_count;
+    const char* name;
+    const char* pool_svg_rel_path;
+    const char* map_mask_rel_path;
+} KsirkWorldInfoC;
+
+typedef struct KsirkPlayerInfoC {
+    int32_t id;
+    int32_t is_ai;
+    int32_t alive;
+    uint32_t available_armies;
+    uint32_t owned_countries;
+    const char* name;
+    const char* nationality;
+    const char* goal_description;
+} KsirkPlayerInfoC;
+
+typedef struct KsirkInvasionInfoC {
+    int32_t from_country_index;
+    int32_t to_country_index;
+    uint32_t min_armies;
+    uint32_t max_armies;
+} KsirkInvasionInfoC;
+
 typedef struct KsirkAttackResultC {
     int32_t valid;
     int32_t attacker_dice[3];
@@ -88,11 +116,45 @@ KSIRK_CORE_API int32_t ksirk_engine_start_from_world_file(
     int32_t use_goals,
     uint32_t seed);
 
+KSIRK_CORE_API int32_t ksirk_engine_start_game_ex(
+    KsirkEngineHandle* handle,
+    const char* world_desktop_utf8,
+    const char* const* player_names,
+    const int32_t* player_is_ai,
+    int32_t player_count,
+    int32_t use_goals,
+    uint32_t seed);
+
 KSIRK_CORE_API KsirkPhase ksirk_engine_get_phase(const KsirkEngineHandle* handle);
 KSIRK_CORE_API int32_t ksirk_engine_get_current_player(const KsirkEngineHandle* handle);
 KSIRK_CORE_API int32_t ksirk_engine_get_winner(const KsirkEngineHandle* handle);
+KSIRK_CORE_API int32_t ksirk_engine_get_turn_number(const KsirkEngineHandle* handle);
 KSIRK_CORE_API int32_t ksirk_engine_get_country_count(const KsirkEngineHandle* handle);
+KSIRK_CORE_API int32_t ksirk_engine_get_player_count(const KsirkEngineHandle* handle);
 KSIRK_CORE_API int32_t ksirk_engine_get_player_available_armies(const KsirkEngineHandle* handle, int32_t player_id);
+
+KSIRK_CORE_API int32_t ksirk_engine_get_world_info(
+    const KsirkEngineHandle* handle,
+    KsirkWorldInfoC* out_info);
+
+KSIRK_CORE_API int32_t ksirk_engine_get_player_info(
+    const KsirkEngineHandle* handle,
+    int32_t player_id,
+    KsirkPlayerInfoC* out_info);
+
+KSIRK_CORE_API int32_t ksirk_engine_get_invasion_info(
+    const KsirkEngineHandle* handle,
+    KsirkInvasionInfoC* out_info);
+
+KSIRK_CORE_API int32_t ksirk_engine_can_attack(
+    const KsirkEngineHandle* handle,
+    int32_t from_country_index,
+    int32_t to_country_index);
+
+KSIRK_CORE_API int32_t ksirk_engine_can_shift(
+    const KsirkEngineHandle* handle,
+    int32_t from_country_index,
+    int32_t to_country_index);
 
 KSIRK_CORE_API int32_t ksirk_engine_get_country_info(
     const KsirkEngineHandle* handle,
@@ -154,6 +216,17 @@ KSIRK_CORE_API int32_t ksirk_engine_ai_step(
     KsirkAiStepResultC* out_step);
 
 KSIRK_CORE_API int32_t ksirk_engine_ai_play_turn(KsirkEngineHandle* handle);
+
+// Save / Load game state (ksirk-save-v1)
+KSIRK_CORE_API int32_t ksirk_engine_save_file(
+    const KsirkEngineHandle* handle,
+    const char* save_path_utf8);
+
+KSIRK_CORE_API int32_t ksirk_engine_load_file(
+    KsirkEngineHandle* handle,
+    const char* world_desktop_utf8,
+    const char* save_path_utf8,
+    uint32_t seed);
 
 #ifdef __cplusplus
 }

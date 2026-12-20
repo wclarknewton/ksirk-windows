@@ -3,9 +3,11 @@
 #include "ksirk_core/dice.hpp"
 #include "ksirk_core/game_engine.hpp"
 #include "ksirk_core/map_mask.hpp"
+#include "ksirk_core/serialization.hpp"
 #include "ksirk_core/world_definition.hpp"
 
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -343,6 +345,107 @@ void testAiVsAiFullGameSimulation()
     }
 }
 
+void testSaveLoadRoundTrip()
+{
+    auto worldRes = loadWorldDefinition(KSIRK_DEFAULT_WORLD_DESKTOP);
+    CHECK(worldRes.ok);
+    if (!worldRes.ok) {
+        return;
+    }
+
+    GameEngine engine;
+    std::vector<PlayerConfig> players = {
+        {"Human", "France", false},
+        {"AI-One", "United Kingdom", true},
+        {"AI-Two", "United States", true},
+    };
+    CHECK(engine.startNewGame(worldRes.world, players, /*useGoals=*/true, /*seed=*/999));
+
+    // Play 8 player-turns so armies, owners, and turn numbers diverge from initial state
+    AiController ai;
+    for (int t = 0; t < 8 && engine.phase() != GamePhase::GameOver; ++t) {
+        CHECK(ai.playTurn(engine) > 0);
+    }
+
+    // 1. In-memory serialize / deserialize round-trip
+    auto saved = serializeGame(engine);
+    CHECK(saved.ok);
+    auto loaded = deserializeGame(saved.data);
+    CHECK(loaded.ok);
+    CHECK(loaded.worldName == "Earth-like");
+
+    GameEngine restored;
+    CHECK(restored.restoreSnapshot(worldRes.world, loaded.snapshot, /*seed=*/1234));
+    CHECK(restored.phase() == engine.phase());
+    CHECK(restored.currentPlayerId() == engine.currentPlayerId());
+    CHECK(restored.turnNumber() == engine.turnNumber());
+    CHECK(restored.players().size() == engine.players().size());
+    CHECK(restored.countries().size() == engine.countries().size());
+
+    for (std::size_t i = 0; i < engine.players().size(); ++i) {
+        CHECK(restored.players()[i].name == engine.players()[i].name);
+        CHECK(restored.players()[i].isAI == engine.players()[i].isAI);
+        CHECK(restored.players()[i].alive == engine.players()[i].alive);
+        CHECK(restored.players()[i].availableArmies == engine.players()[i].availableArmies);
+        CHECK(restored.players()[i].goal.definition.type == engine.players()[i].goal.definition.type);
+    }
+    for (std::size_t i = 0; i < engine.countries().size(); ++i) {
+        CHECK(restored.countries()[i].ownerPlayerId == engine.countries()[i].ownerPlayerId);
+        CHECK(restored.countries()[i].armies == engine.countries()[i].armies);
+    }
+
+    // Resume restored game to completion to confirm restored state is 100% playable
+    int resumedTurns = 0;
+    while (restored.phase() != GamePhase::GameOver && resumedTurns < 500) {
+        CHECK(ai.playTurn(restored) > 0);
+        ++resumedTurns;
+    }
+    CHECK(restored.phase() == GamePhase::GameOver);
+
+    // 2. C ABI file save/load + introspection queries
+    const auto tempSavePath = std::filesystem::temp_directory_path() / "ksirk_core_test_save.ksirk";
+    KsirkEngineHandle* h1 = ksirk_engine_create();
+    const char* names[] = {"PlayerOne", "BotTwo"};
+    const int32_t isAi[] = {0, 1};
+    CHECK(ksirk_engine_start_game_ex(h1, KSIRK_DEFAULT_WORLD_DESKTOP, names, isAi, 2, 1, 555) == 1);
+
+    KsirkWorldInfoC wInfo{};
+    CHECK(ksirk_engine_get_world_info(h1, &wInfo) == 1);
+    CHECK(wInfo.width == 1024 && wInfo.height == 768 && wInfo.country_count == 41 && wInfo.continent_count == 6);
+    CHECK(ksirk_engine_get_player_count(h1) == 2);
+
+    KsirkPlayerInfoC p0{}, p1{};
+    CHECK(ksirk_engine_get_player_info(h1, 0, &p0) == 1);
+    CHECK(ksirk_engine_get_player_info(h1, 1, &p1) == 1);
+    CHECK(p0.is_ai == 0 && p1.is_ai == 1 && p0.alive == 1 && p1.alive == 1);
+
+    // Run 3 AI turns and save to file
+    for (int i = 0; i < 3; ++i) {
+        CHECK(ksirk_engine_ai_play_turn(h1) > 0);
+    }
+    const std::string savePathStr = tempSavePath.string();
+    CHECK(ksirk_engine_save_file(h1, savePathStr.c_str()) == 1);
+
+    // Load into a brand-new C ABI handle
+    KsirkEngineHandle* h2 = ksirk_engine_create();
+    CHECK(ksirk_engine_load_file(h2, KSIRK_DEFAULT_WORLD_DESKTOP, savePathStr.c_str(), 555) == 1);
+    CHECK(ksirk_engine_get_phase(h2) == ksirk_engine_get_phase(h1));
+    CHECK(ksirk_engine_get_current_player(h2) == ksirk_engine_get_current_player(h1));
+    CHECK(ksirk_engine_get_turn_number(h2) == ksirk_engine_get_turn_number(h1));
+
+    for (int32_t c = 0; c < 41; ++c) {
+        KsirkCountryInfo c1{}, c2{};
+        CHECK(ksirk_engine_get_country_info(h1, c, &c1) == 1);
+        CHECK(ksirk_engine_get_country_info(h2, c, &c2) == 1);
+        CHECK(c1.owner_player_id == c2.owner_player_id && c1.armies == c2.armies);
+    }
+
+    ksirk_engine_destroy(h1);
+    ksirk_engine_destroy(h2);
+    std::error_code ec;
+    std::filesystem::remove(tempSavePath, ec);
+}
+
 } // namespace
 
 int main()
@@ -353,6 +456,7 @@ int main()
     testMapMaskHitTesting();
     testCApiOnRealWorld();
     testAiVsAiFullGameSimulation();
+    testSaveLoadRoundTrip();
 
     if (g_failures == 0) {
         std::cout << "ALL ksirk_core TESTS PASSED!\n";

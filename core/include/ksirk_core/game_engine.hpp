@@ -95,6 +95,28 @@ public:
     int pendingInvasionTo() const { return m_invasionTo; }
     std::uint32_t minInvasionArmies() const { return m_minInvasionArmies; }
     std::uint32_t maxInvasionArmies() const;
+    bool useGoals() const { return m_useGoals; }
+    bool shiftedThisTurn() const { return m_shiftedThisTurn; }
+
+    struct Snapshot {
+        GamePhase phase = GamePhase::Setup;
+        int currentPlayerId = -1;
+        int winnerPlayerId = -1;
+        int turnNumber = 0;
+        bool useGoals = true;
+        bool shiftedThisTurn = false;
+        int invasionFrom = -1;
+        int invasionTo = -1;
+        std::uint32_t minInvasionArmies = 1;
+        std::vector<PlayerState> players;
+        std::vector<CountryState> countries;
+    };
+
+    Snapshot exportSnapshot() const;
+    bool restoreSnapshot(
+        WorldDefinition world,
+        const Snapshot& snapshot,
+        std::optional<std::uint32_t> seed = std::nullopt);
 
     // Queries
     std::uint32_t countOwnedCountries(int playerId) const;
