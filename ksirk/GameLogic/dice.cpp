@@ -20,8 +20,7 @@
  ***************************************************************************/
 
 #include "dice.h"
-
-#include <QRandomGenerator>
+#include "ksirk_core/dice.hpp"
 
 namespace Ksirk
 {
@@ -36,7 +35,7 @@ Dice::~Dice(){
 
 unsigned int Dice::roll(unsigned int max)
 {
-  return 1 + QRandomGenerator::global()->bounded(max);;
+  return ksirk::core::Dice::rollDefault(max);
 }
 
 }

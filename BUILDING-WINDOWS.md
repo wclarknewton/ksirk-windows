@@ -82,6 +82,18 @@ set PATH=%CD%\install\bin;C:\msys64\ucrt64\bin;%PATH%
 install\bin\ksirk.exe
 ```
 
+## 5. Standalone C++20 Core Library (`core/`) & Unit Tests
+
+The `core/` directory contains a zero-Qt, zero-KDE **C++20** game engine (`ksirk_core`) with a C ABI (`ksirk_core/c_api.h`) intended for future native Windows frontends (modern C++ / WinUI 3 or C# P/Invoke):
+
+```bash
+cmake -S ksirk/core -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-core -j
+ctest --test-dir build-core --output-on-failure
+```
+
+This builds `libksirk_core.a`, `libksirk_core.dll` (shared C ABI library), and runs `ksirk_core_tests` against `ksirk/skins/default/Data/world.desktop`.
+
 ## License
 
 KsirK is licensed under the GNU General Public License (GPL v2 or later). See `COPYING` for details.

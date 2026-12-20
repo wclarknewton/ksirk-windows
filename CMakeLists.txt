@@ -78,6 +78,7 @@ ecm_setup_version(PROJECT
     VERSION_HEADER ksirk_version.h
 )
 
+add_subdirectory(core)
 add_subdirectory(ksirk)
 add_subdirectory(ksirkskineditor)
 add_subdirectory(doc)

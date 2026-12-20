@@ -29,6 +29,7 @@
 #include "GameLogic/aiColsonPlayer.h"
 #include "GameLogic/aiplayerio.h"
 #include "GameLogic/dice.h"
+#include "ksirk_core/dice.hpp"
 #include "GameLogic/KMessageParts.h"
 #include "GameLogic/goal.h"
 #include "GameLogic/KsirkChatItem.h"
@@ -845,74 +846,53 @@ void KGameWindow::resolveAttack()
 
 //    qCDebug(KSIRK_LOG) << "KGameWindow::resolveAttack";
 
-  int A1 = -1; int A2 = -1; int A3 = -1; int AE = -1;
-  int D1 = -1; int D2 = -1; int DE = -1;
+  std::array<int, 3> aDice{-1, -1, -1};
+  std::array<int, 2> dDice{-1, -1};
 
   NKD = NKA = 0;
   if (currentPlayer() == nullptr || m_secondCountry == nullptr || m_secondCountry->owner() == nullptr || m_firstCountry == nullptr)
     return;
 
-  int secondOldNbArmies = m_secondCountry->nbArmies();
+  const unsigned int secondOldNbArmies = m_secondCountry->nbArmies();
 
-  A1 = Dice::roll();
-  if (currentPlayer()-> getNbAttack() > 1) A2 = Dice::roll();
-  if (currentPlayer()-> getNbAttack() > 2) A3 = Dice::roll();
-  if ((A1>=A2)&&(A1>=A3))  // A1 is the greater ; don't move it; look at the two others
-    if (A2>=A3) {} // A2 greater than A3 ; don't move
-    else {AE = A2;A2 = A3;A3 = AE;} // A2 lesser than A3 ; swap them
-  else
-  { // A1 is not the greater
-    if (A2>=A3) {AE=A1;A1=A2;A2=AE;}  // A2 is greater than A3, so it is the greater; swap it with A1
-    else {AE=A1;A1=A3;A3=AE;} // A3 is greater than A2, so it is the greater; swap it with A1
-                                            // now the new A1 is the greater, look at the 2 others
-    if (A2>=A3) {} // A2 greater than A3, nothing to do
-    else {AE=A2;A2=A3;A3=AE;} // A2 lesser than A3; swap them
+  aDice[0] = static_cast<int>(Dice::roll());
+  if (currentPlayer()->getNbAttack() > 1) aDice[1] = static_cast<int>(Dice::roll());
+  if (currentPlayer()->getNbAttack() > 2) aDice[2] = static_cast<int>(Dice::roll());
+
+  dDice[0] = static_cast<int>(Dice::roll());
+  if (m_secondCountry->owner()->getNbDefense() > 1) {
+    dDice[1] = static_cast<int>(Dice::roll());
   }
-  D1 = Dice::roll();
-  if (m_secondCountry-> owner()-> getNbDefense() > 1)
-    D2 = Dice::roll();
-  if (D2>D1) {DE=D1;D1=D2;D2=DE;}
-  if (A1>D1)
+
+  const auto combat = ksirk::core::Dice::resolveDice(aDice, dDice, secondOldNbArmies);
+  const int A1 = combat.attackerDice[0];
+  const int A2 = combat.attackerDice[1];
+  const int A3 = combat.attackerDice[2];
+  const int D1 = combat.defenderDice[0];
+  const int D2 = combat.defenderDice[1];
+  NKA = static_cast<int>(combat.attackerLosses);
+  NKD = static_cast<int>(combat.defenderLosses);
+
+  for (int i = 0; i < NKD; ++i)
   {
     QByteArray buffer;
     QDataStream stream(&buffer, QIODevice::WriteOnly);
     stream << m_secondCountry->name() << quint32(1);
-    m_automaton->sendMessage(buffer,DecrNbArmies);
-    NKD++;
+    m_automaton->sendMessage(buffer, DecrNbArmies);
   }
-  else
+  for (int i = 0; i < NKA; ++i)
   {
     QByteArray buffer;
     QDataStream stream(&buffer, QIODevice::WriteOnly);
     stream << m_firstCountry->name() << quint32(1);
-    m_automaton->sendMessage(buffer,DecrNbArmies);
-    NKA++;
-  }
-  if ((A2>0)&&(D2>0))
-  {
-    if (A2>D2)
-    {
-      QByteArray buffer;
-      QDataStream stream(&buffer, QIODevice::WriteOnly);
-      stream << m_secondCountry->name() << quint32(1);
-      m_automaton->sendMessage(buffer,DecrNbArmies);
-      NKD++;
-    }
-    else
-    {
-      QByteArray buffer;
-      QDataStream stream(&buffer, QIODevice::WriteOnly);
-      stream << m_firstCountry->name() << quint32(1);
-      m_automaton->sendMessage(buffer,DecrNbArmies);
-      NKA++;
-    }
+    m_automaton->sendMessage(buffer, DecrNbArmies);
   }
 //   qCDebug(KSIRK_LOG) << "(" << A1<<", "<<A2<<", "<<A3<<") <-> ("<<D1<<", "<<D2<<")" ;
 //   qCDebug(KSIRK_LOG) << "Attacker loses " << NKA<<" armies; Defender loses "<<NKD<<" armies." ;
   
   QByteArray buffer3;
   QDataStream stream3(&buffer3, QIODevice::WriteOnly);
-  stream3 << (quint32)A1 << (quint32)A2 << (quint32)A3 << (quint32)D1 << (quint32)D2 << (quint32)NKA << (quint32)NKD << (quint32)(secondOldNbArmies-NKD < 1);
+  stream3 << (quint32)A1 << (quint32)A2 << (quint32)A3 << (quint32)D1 << (quint32)D2 << (quint32)NKA << (quint32)NKD << (quint32)(combat.defenderConquered ? 1 : 0);
   qCDebug(KSIRK_LOG) << "sending DisplayFightResult";
   m_automaton->sendMessage(buffer3,DisplayFightResult);
 

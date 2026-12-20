@@ -95,6 +95,7 @@ target_include_directories(ksirk
 )
 
 target_link_libraries(ksirk
+    ksirk_core
     KDEGames6
     KDEGames6Private
     KF6::Crash
