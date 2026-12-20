@@ -51,7 +51,22 @@ constexpr int IDC_STATUSBAR = 2011;
 constexpr UINT_PTR TIMER_AI_STEP = 1;
 constexpr UINT_PTR TIMER_CLEAR_BATTLE = 2;
 
-constexpr int kSidebarWidth = 330;
+constexpr int kSidebarDipWidth = 380;
+
+UINT queryWindowDpi(HWND hwnd)
+{
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    static auto fn = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    if (fn && hwnd) {
+        UINT d = fn(hwnd);
+        if (d >= 96) return d;
+    }
+    HDC hdc = GetDC(hwnd);
+    UINT d = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSX)) : 96u;
+    if (hdc) ReleaseDC(hwnd, hdc);
+    return std::max(96u, d);
+}
 
 std::wstring utf8ToWide(const std::string& utf8)
 {
@@ -158,8 +173,10 @@ struct AppState {
     HWND mainHwnd = nullptr;
     HWND mapHwnd = nullptr;
     HWND statusHwnd = nullptr;
+    UINT dpi = 96;
     HFONT uiFont = nullptr;
     HFONT boldFont = nullptr;
+    HFONT listFont = nullptr;
 
     // Sidebar controls
     HWND lblTurnHeader = nullptr;
@@ -187,11 +204,54 @@ struct AppState {
     MapRenderer renderer;
     RenderViewState view;
 
-    // Pending shift selection (when fortify mode is active and user picked from -> to)
     int pendingShiftFrom = -1;
     int pendingShiftTo = -1;
     bool mouseTracking = false;
     bool gameOverAnnounced = false;
+    std::wstring customStatusHint;
+
+    int dip(int v) const { return MulDiv(v, static_cast<int>(dpi), 96); }
+    float dpiScale() const { return static_cast<float>(dpi) / 96.0f; }
+
+    void recreateFonts()
+    {
+        if (uiFont) DeleteObject(uiFont);
+        if (boldFont) DeleteObject(boldFont);
+        if (listFont) DeleteObject(listFont);
+
+        uiFont = CreateFontW(-dip(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        boldFont = CreateFontW(-dip(18), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        listFont = CreateFontW(-dip(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+
+        auto apply = [](HWND ctrl, HFONT f) {
+            if (ctrl && f) SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
+        };
+        apply(lblTurnHeader, boldFont);
+        apply(lblPhaseInfo, uiFont);
+        apply(lblCountryInfo, uiFont);
+        apply(lblDice, uiFont);
+        apply(diceCombo, uiFont);
+        apply(fortifyCheck, uiFont);
+        apply(fastAiCheck, uiFont);
+        apply(lblMove, uiFont);
+        apply(btnConfirmMove, uiFont);
+        apply(btnAutoPlace, uiFont);
+        apply(btnGoal, uiFont);
+        apply(btnEndTurn, uiFont);
+        apply(lblPlayers, boldFont);
+        apply(playersList, listFont);
+        apply(lblLog, boldFont);
+        apply(logList, listFont);
+        apply(statusHwnd, listFont);
+
+        renderer.setDpiScale(dpiScale());
+    }
 
     void appendLog(const std::wstring& line)
     {
@@ -261,13 +321,13 @@ struct AppState {
     {
         const int pos = static_cast<int>(SendMessageW(moveSlider, TBM_GETPOS, 0, 0));
         if (engine.phase() == GamePhase::Invade) {
-            std::wstring text = L"Invasion Armies to Move: " + std::to_wstring(pos)
-                + L" (min " + std::to_wstring(engine.minInvasionArmies())
+            std::wstring text = L"Invasion Move: " + std::to_wstring(pos)
+                + L" armies (min " + std::to_wstring(engine.minInvasionArmies())
                 + L", max " + std::to_wstring(engine.maxInvasionArmies()) + L")";
             SetWindowTextW(lblMove, text.c_str());
         } else if (pendingShiftFrom >= 0 && pendingShiftTo >= 0) {
             const auto& w = engine.world().countries;
-            std::wstring text = L"Shift " + std::to_wstring(pos) + L" armies: "
+            std::wstring text = L"Shift " + std::to_wstring(pos) + L": "
                 + utf8ToWide(w[static_cast<std::size_t>(pendingShiftFrom)].name) + L" -> "
                 + utf8ToWide(w[static_cast<std::size_t>(pendingShiftTo)].name);
             SetWindowTextW(lblMove, text.c_str());
@@ -283,13 +343,13 @@ struct AppState {
             const auto& p = engine.players()[static_cast<std::size_t>(pid)];
             std::wostringstream hdr;
             hdr << L"Turn " << engine.turnNumber() << L"  |  " << utf8ToWide(p.name)
-                << (p.isAI ? L" [AI]" : L" [Your Turn]");
+                << L" (" << utf8ToWide(p.nationality) << L")";
             SetWindowTextW(lblTurnHeader, hdr.str().c_str());
 
             std::wostringstream pinfo;
             pinfo << L"Phase: " << phaseDisplayName(phase);
             if (phase == GamePhase::InitialDistribution || phase == GamePhase::DistributeArmies) {
-                pinfo << L"  (" << p.availableArmies << L" armies left)";
+                pinfo << L" — " << p.availableArmies << L" armies to deploy";
             } else if (phase == GamePhase::GameOver && engine.winnerPlayerId() >= 0) {
                 pinfo << L" — Winner: "
                       << utf8ToWide(engine.players()[static_cast<std::size_t>(engine.winnerPlayerId())].name);
@@ -297,24 +357,23 @@ struct AppState {
             SetWindowTextW(lblPhaseInfo, pinfo.str().c_str());
         }
 
-        // Territory details (hovered takes priority, else selected)
         const int inspectIdx = (view.hoveredCountry >= 0) ? view.hoveredCountry : view.selectedCountry;
         if (inspectIdx >= 0 && static_cast<std::size_t>(inspectIdx) < engine.countries().size()) {
             const auto& cDef = engine.world().countries[static_cast<std::size_t>(inspectIdx)];
             const auto& cSt = engine.countries()[static_cast<std::size_t>(inspectIdx)];
+            const auto& owner = engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)];
             const int contIdx = continentOf(inspectIdx);
             std::wostringstream ci;
-            ci << utf8ToWide(cDef.name);
+            ci << L" " << utf8ToWide(cDef.name);
             if (contIdx >= 0) {
                 const auto& cont = engine.world().continents[static_cast<std::size_t>(contIdx)];
                 ci << L"  [" << utf8ToWide(cont.name) << L" +" << cont.bonus << L"]";
             }
-            ci << L"\r\nOwner: "
-               << utf8ToWide(engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)].name)
-               << L"   |   Armies: " << cSt.armies;
+            ci << L"\r\n Owner: " << utf8ToWide(owner.name) << L" (" << utf8ToWide(owner.nationality) << L")"
+               << L"  |  Armies: " << cSt.armies;
             SetWindowTextW(lblCountryInfo, ci.str().c_str());
         } else {
-            SetWindowTextW(lblCountryInfo, L"Hover or click any territory on the map.\r\n ");
+            SetWindowTextW(lblCountryInfo, L" Hover or click any territory on the map.\r\n ");
         }
 
         const bool human = isCurrentPlayerHuman();
@@ -338,15 +397,14 @@ struct AppState {
         if (isInvade && human) {
             const int minM = static_cast<int>(engine.minInvasionArmies());
             const int maxM = static_cast<int>(engine.maxInvasionArmies());
-            configureMoveSlider(true, minM, maxM, maxM, L"Invasion Armies:");
+            configureMoveSlider(true, minM, maxM, maxM, L"Invasion Move:");
         } else if (pendingShiftFrom >= 0 && pendingShiftTo >= 0 && human && isAttack) {
             const int maxM = static_cast<int>(engine.countries()[static_cast<std::size_t>(pendingShiftFrom)].armies - 1);
             configureMoveSlider(true, 1, std::max(1, maxM), std::max(1, maxM), L"Fortify Shift:");
         } else {
-            configureMoveSlider(false, 1, 1, 1, L"Move Armies (active during Invasion / Fortify)");
+            configureMoveSlider(false, 1, 1, 1, L"Move Armies (Invasion / Fortify):");
         }
 
-        // Refresh Players ListBox
         SendMessageW(playersList, LB_RESETCONTENT, 0, 0);
         for (const auto& p : engine.players()) {
             std::uint32_t totalArmies = 0;
@@ -354,16 +412,15 @@ struct AppState {
                 if (c.ownerPlayerId == p.id) totalArmies += c.armies;
             }
             std::wostringstream row;
-            row << (p.id == pid ? L"> " : L"  ")
+            row << (p.id == pid ? L"▶ " : L"   ")
                 << utf8ToWide(p.name)
-                << (p.isAI ? L" [AI]" : L" [You]")
+                << L" (" << utf8ToWide(p.nationality) << L")"
                 << L" — " << engine.countOwnedCountries(p.id) << L" terr, "
                 << totalArmies << L" armies";
-            if (!p.alive) row << L" (OUT)";
+            if (!p.alive) row << L" [OUT]";
             SendMessageW(playersList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.str().c_str()));
         }
 
-        // Update status bar
         std::wstring sbLeft = L"Ready";
         if (view.hoveredCountry >= 0 && static_cast<std::size_t>(view.hoveredCountry) < engine.countries().size()) {
             const auto& cDef = engine.world().countries[static_cast<std::size_t>(view.hoveredCountry)];
@@ -373,14 +430,16 @@ struct AppState {
                 + L" (" + std::to_wstring(cSt.armies) + L" armies)";
         }
         std::wstring sbRight;
-        if (!human && phase != GamePhase::GameOver) {
-            sbRight = L"AI is thinking...";
+        if (!customStatusHint.empty()) {
+            sbRight = customStatusHint;
+        } else if (!human && phase != GamePhase::GameOver) {
+            sbRight = L"AI is taking its turn...";
         } else if (isPlacement) {
-            sbRight = L"Left-click your territory (+1 army), Right-click (+5), or click Auto-Place.";
+            sbRight = L"Left-click YOUR golden-ringed territory (+1 army), Right-click (+5), or click Auto-Place.";
         } else if (isInvade) {
-            sbRight = L"Choose invasion armies on the slider and click Confirm Move.";
+            sbRight = L"Select invasion army count on the slider and click Confirm Move.";
         } else if (isAttack && view.showShiftTargets) {
-            sbRight = L"Fortify Mode: Click your territory, then a glowing cyan neighbor to move armies.";
+            sbRight = L"Fortify Mode: Click your territory (2+ armies), then a glowing cyan neighbor.";
         } else if (isAttack) {
             sbRight = L"Click your territory (2+ armies), then click a glowing red neighbor to attack — or End Turn.";
         } else if (phase == GamePhase::GameOver) {
@@ -439,19 +498,21 @@ struct AppState {
         pendingShiftFrom = -1;
         pendingShiftTo = -1;
         gameOverAnnounced = false;
+        customStatusHint.clear();
 
         if (!engine.startNewGame(loadedWorldDef, opts.players, opts.useGoals)) {
             MessageBoxW(mainHwnd, L"Failed to start new game.", L"KsirK Error", MB_OK | MB_ICONERROR);
             return;
         }
         SendMessageW(logList, LB_RESETCONTENT, 0, 0);
-        appendLog(L"New game started on " + utf8ToWide(engine.world().name)
-            + L" (" + std::to_wstring(opts.players.size()) + L" players).");
+        appendLog(L"New game started (" + std::to_wstring(opts.players.size())
+            + L" players). Click your golden-ringed territories to deploy armies!");
         refreshUi();
     }
 
     void handleMapClick(int countryIdx, bool rightClick)
     {
+        customStatusHint.clear();
         if (!isCurrentPlayerHuman()) {
             return;
         }
@@ -467,7 +528,14 @@ struct AppState {
         }
 
         if (phase == GamePhase::InitialDistribution || phase == GamePhase::DistributeArmies) {
-            if (engine.countries()[static_cast<std::size_t>(countryIdx)].ownerPlayerId != pid) {
+            const auto& cSt = engine.countries()[static_cast<std::size_t>(countryIdx)];
+            if (cSt.ownerPlayerId != pid) {
+                const auto& cName = engine.world().countries[static_cast<std::size_t>(countryIdx)].name;
+                const auto& oName = engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)].name;
+                const auto& myNation = engine.players()[static_cast<std::size_t>(pid)].nationality;
+                customStatusHint = utf8ToWide(cName) + L" belongs to " + utf8ToWide(oName)
+                    + L" — click one of YOUR golden-ringed (" + utf8ToWide(myNation) + L") territories!";
+                refreshUi();
                 return;
             }
             const std::uint32_t avail = engine.players()[static_cast<std::size_t>(pid)].availableArmies;
@@ -475,7 +543,7 @@ struct AppState {
             if (engine.placeArmies(pid, countryIdx, toPlace)) {
                 view.selectedCountry = countryIdx;
                 appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(pid)].name)
-                    + L" placed +" + std::to_wstring(toPlace) + L" on "
+                    + L" deployed +" + std::to_wstring(toPlace) + L" on "
                     + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name));
                 refreshUi();
             }
@@ -491,7 +559,6 @@ struct AppState {
         }
 
         if (phase == GamePhase::SelectAttack) {
-            // Fortify mode: select friendly source -> click cyan neighbor to open shift slider
             if (view.showShiftTargets) {
                 if (view.selectedCountry >= 0 && engine.canShift(view.selectedCountry, countryIdx)) {
                     pendingShiftFrom = view.selectedCountry;
@@ -509,7 +576,6 @@ struct AppState {
                 return;
             }
 
-            // Attack mode: if source selected and clicked a valid enemy neighbor -> attack!
             if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, countryIdx)) {
                 const auto fromArmies = engine.countries()[static_cast<std::size_t>(view.selectedCountry)].armies;
                 const auto toArmies = engine.countries()[static_cast<std::size_t>(countryIdx)].armies;
@@ -534,7 +600,6 @@ struct AppState {
                 return;
             }
 
-            // Otherwise select an owned country
             if (engine.countries()[static_cast<std::size_t>(countryIdx)].ownerPlayerId == pid) {
                 view.selectedCountry = countryIdx;
                 refreshUi();
@@ -638,6 +703,7 @@ struct AppState {
                 view = RenderViewState{};
                 pendingShiftFrom = -1;
                 pendingShiftTo = -1;
+                customStatusHint.clear();
                 gameOverAnnounced = (engine.phase() == GamePhase::GameOver);
                 appendLog(L"Loaded save: " + std::wstring(filePath));
                 refreshUi();
@@ -652,45 +718,50 @@ struct AppState {
         SendMessageW(statusHwnd, WM_SIZE, 0, 0);
         RECT sbRc{};
         GetWindowRect(statusHwnd, &sbRc);
-        const int sbH = sbRc.bottom - sbRc.top;
+        const int sbH = std::max(dip(24), static_cast<int>(sbRc.bottom - sbRc.top));
 
-        const int parts[2] = {std::max(260, clientW - kSidebarWidth), -1};
+        const int sidebarW = dip(kSidebarDipWidth);
+        const int parts[2] = {std::max(dip(300), clientW - sidebarW), -1};
         SendMessageW(statusHwnd, SB_SETPARTS, 2, reinterpret_cast<LPARAM>(parts));
 
-        const int usableH = std::max(100, clientH - sbH);
-        const int mapW = std::max(200, clientW - kSidebarWidth);
+        const int usableH = std::max(dip(160), clientH - sbH);
+        const int mapW = std::max(dip(280), clientW - sidebarW);
         MoveWindow(mapHwnd, 0, 0, mapW, usableH, TRUE);
         renderer.resize(static_cast<UINT>(mapW), static_cast<UINT>(usableH));
 
-        const int sx = mapW + 12;
-        const int sw = kSidebarWidth - 24;
-        int y = 12;
+        const int pad = dip(14);
+        const int sx = mapW + pad;
+        const int sw = std::max(dip(180), sidebarW - pad * 2);
+        int y = dip(12);
 
-        MoveWindow(lblTurnHeader, sx + 18, y, sw - 18, 22, TRUE); y += 24;
-        MoveWindow(lblPhaseInfo, sx, y, sw, 20, TRUE); y += 26;
-        MoveWindow(lblCountryInfo, sx, y, sw, 38, TRUE); y += 46;
+        MoveWindow(lblTurnHeader, sx + dip(26), y, sw - dip(26), dip(26), TRUE); y += dip(28);
+        MoveWindow(lblPhaseInfo, sx, y, sw, dip(24), TRUE); y += dip(30);
+        MoveWindow(lblCountryInfo, sx, y, sw, dip(48), TRUE); y += dip(56);
 
-        MoveWindow(lblDice, sx, y + 3, 82, 20, TRUE);
-        MoveWindow(diceCombo, sx + 86, y, sw - 86, 140, TRUE); y += 30;
+        MoveWindow(lblDice, sx, y + dip(4), dip(96), dip(24), TRUE);
+        MoveWindow(diceCombo, sx + dip(102), y, sw - dip(102), dip(180), TRUE); y += dip(36);
 
-        MoveWindow(fortifyCheck, sx, y, sw / 2, 22, TRUE);
-        MoveWindow(fastAiCheck, sx + sw / 2 + 4, y, sw / 2 - 4, 22, TRUE); y += 28;
+        MoveWindow(fortifyCheck, sx, y, sw / 2, dip(26), TRUE);
+        MoveWindow(fastAiCheck, sx + sw / 2 + dip(6), y, sw / 2 - dip(6), dip(26), TRUE); y += dip(34);
 
-        MoveWindow(lblMove, sx, y, sw, 18, TRUE); y += 20;
-        MoveWindow(moveSlider, sx, y, sw - 108, 28, TRUE);
-        MoveWindow(btnConfirmMove, sx + sw - 102, y, 102, 28, TRUE); y += 36;
+        MoveWindow(lblMove, sx, y, sw, dip(22), TRUE); y += dip(24);
+        const int confirmW = dip(118);
+        MoveWindow(moveSlider, sx, y, sw - confirmW - dip(8), dip(34), TRUE);
+        MoveWindow(btnConfirmMove, sx + sw - confirmW, y, confirmW, dip(34), TRUE); y += dip(44);
 
-        const int btnW = (sw - 12) / 3;
-        MoveWindow(btnAutoPlace, sx, y, btnW, 30, TRUE);
-        MoveWindow(btnGoal, sx + btnW + 6, y, btnW, 30, TRUE);
-        MoveWindow(btnEndTurn, sx + (btnW + 6) * 2, y, sw - (btnW + 6) * 2, 30, TRUE); y += 40;
+        const int gap = dip(8);
+        const int btnW = (sw - gap * 2) / 3;
+        const int btnH = dip(34);
+        MoveWindow(btnAutoPlace, sx, y, btnW, btnH, TRUE);
+        MoveWindow(btnGoal, sx + btnW + gap, y, btnW, btnH, TRUE);
+        MoveWindow(btnEndTurn, sx + (btnW + gap) * 2, y, sw - (btnW + gap) * 2, btnH, TRUE); y += btnH + dip(14);
 
-        MoveWindow(lblPlayers, sx, y, sw, 18, TRUE); y += 20;
-        const int playersH = 122;
-        MoveWindow(playersList, sx, y, sw, playersH, TRUE); y += playersH + 10;
+        MoveWindow(lblPlayers, sx, y, sw, dip(22), TRUE); y += dip(24);
+        const int playersH = dip(145);
+        MoveWindow(playersList, sx, y, sw, playersH, TRUE); y += playersH + dip(12);
 
-        MoveWindow(lblLog, sx, y, sw, 18, TRUE); y += 20;
-        const int logH = std::max(80, usableH - y - 10);
+        MoveWindow(lblLog, sx, y, sw, dip(22), TRUE); y += dip(24);
+        const int logH = std::max(dip(90), usableH - y - dip(10));
         MoveWindow(logList, sx, y, sw, logH, TRUE);
     }
 };
@@ -710,7 +781,7 @@ LRESULT CALLBACK mapCanvasProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     }
 
     case WM_ERASEBKGND:
-        return 1; // Direct2D paints entire client area (flicker-free)
+        return 1;
 
     case WM_MOUSEMOVE: {
         if (!app) return 0;
@@ -792,20 +863,8 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         app = reinterpret_cast<AppState*>(cs->lpCreateParams);
         app->mainHwnd = hwnd;
+        app->dpi = queryWindowDpi(hwnd);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
-
-        app->uiFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-        app->boldFont = CreateFontW(-15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-
-        auto setFont = [&](HWND ctrl, bool bold = false) {
-            if (ctrl) {
-                SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(bold ? app->boldFont : app->uiFont), TRUE);
-            }
-        };
 
         app->mapHwnd = CreateWindowExW(0, L"KsirKMapCanvasClass", nullptr,
             WS_CHILD | WS_VISIBLE, 0, 0, 800, 600, hwnd, nullptr, app->hInstance, nullptr);
@@ -817,24 +876,16 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
         app->lblTurnHeader = CreateWindowExW(0, L"STATIC", L"KsirK",
             WS_CHILD | WS_VISIBLE, 0, 0, 100, 20, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblTurnHeader, true);
-
         app->lblPhaseInfo = CreateWindowExW(0, L"STATIC", L"Phase:",
             WS_CHILD | WS_VISIBLE, 0, 0, 100, 20, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblPhaseInfo);
-
         app->lblCountryInfo = CreateWindowExW(WS_EX_STATICEDGE, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE, 0, 0, 100, 36, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblCountryInfo);
-
         app->lblDice = CreateWindowExW(0, L"STATIC", L"Attack Dice:",
             WS_CHILD | WS_VISIBLE, 0, 0, 80, 20, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblDice);
 
         app->diceCombo = CreateWindowExW(0, L"COMBOBOX", nullptr,
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
             0, 0, 100, 140, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DICE_COMBO)), app->hInstance, nullptr);
-        setFont(app->diceCombo);
         SendMessageW(app->diceCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto (Max Legal)"));
         SendMessageW(app->diceCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"3 Dice"));
         SendMessageW(app->diceCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"2 Dice"));
@@ -844,62 +895,58 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         app->fortifyCheck = CreateWindowExW(0, L"BUTTON", L"Fortify Mode",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             0, 0, 120, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FORTIFY_CHECK)), app->hInstance, nullptr);
-        setFont(app->fortifyCheck);
-
         app->fastAiCheck = CreateWindowExW(0, L"BUTTON", L"Fast AI",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             0, 0, 100, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FASTAI_CHECK)), app->hInstance, nullptr);
-        setFont(app->fastAiCheck);
-
         app->lblMove = CreateWindowExW(0, L"STATIC", L"Move Armies:",
             WS_CHILD | WS_VISIBLE, 0, 0, 200, 18, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblMove);
-
         app->moveSlider = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
             WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | WS_TABSTOP,
             0, 0, 180, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_MOVE_SLIDER)), app->hInstance, nullptr);
-
         app->btnConfirmMove = CreateWindowExW(0, L"BUTTON", L"Confirm Move",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
             0, 0, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CONFIRM_MOVE)), app->hInstance, nullptr);
-        setFont(app->btnConfirmMove);
-
         app->btnAutoPlace = CreateWindowExW(0, L"BUTTON", L"Auto-Place",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
             0, 0, 90, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AUTOPLACE_BTN)), app->hInstance, nullptr);
-        setFont(app->btnAutoPlace);
-
         app->btnGoal = CreateWindowExW(0, L"BUTTON", L"Show Goal",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
             0, 0, 90, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GOAL_BTN)), app->hInstance, nullptr);
-        setFont(app->btnGoal);
-
         app->btnEndTurn = CreateWindowExW(0, L"BUTTON", L"End Turn",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
             0, 0, 90, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ENDTURN_BTN)), app->hInstance, nullptr);
-        setFont(app->btnEndTurn);
-
         app->lblPlayers = CreateWindowExW(0, L"STATIC", L"Players:",
             WS_CHILD | WS_VISIBLE, 0, 0, 100, 18, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblPlayers, true);
-
         app->playersList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOINTEGRALHEIGHT,
             0, 0, 200, 120, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PLAYERS_LIST)), app->hInstance, nullptr);
-        setFont(app->playersList);
-
         app->lblLog = CreateWindowExW(0, L"STATIC", L"Battle & Event Log:",
             WS_CHILD | WS_VISIBLE, 0, 0, 160, 18, hwnd, nullptr, app->hInstance, nullptr);
-        setFont(app->lblLog, true);
-
         app->logList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | LBS_NOINTEGRALHEIGHT,
             0, 0, 200, 200, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LOG_LIST)), app->hInstance, nullptr);
-        setFont(app->logList);
 
         app->renderer.initialize(app->mapHwnd);
+        app->recreateFonts();
         return 0;
     }
+
+    case WM_DPICHANGED:
+        if (app) {
+            app->dpi = HIWORD(wParam);
+            app->recreateFonts();
+            const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+            if (suggested) {
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                    suggested->right - suggested->left, suggested->bottom - suggested->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            app->layoutChildren(rc.right - rc.left, rc.bottom - rc.top);
+            InvalidateRect(app->mapHwnd, nullptr, FALSE);
+        }
+        return 0;
 
     case WM_SIZE:
         if (app && wParam != SIZE_MINIMIZED) {
@@ -913,10 +960,13 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (app && app->engine.currentPlayerId() >= 0) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
-            const int mapW = std::max(200, static_cast<int>(rc.right - rc.left) - kSidebarWidth);
+            const int sidebarW = app->dip(kSidebarDipWidth);
+            const int mapW = std::max(app->dip(280), static_cast<int>(rc.right - rc.left) - sidebarW);
             const PlayerColor pc = getPlayerColor(app->engine.currentPlayerId());
             HBRUSH swatchBrush = CreateSolidBrush(RGB(pc.r, pc.g, pc.b));
-            RECT swatchRc = {mapW + 12, 13, mapW + 26, 31};
+            const int sx = mapW + app->dip(14);
+            const int sy = app->dip(14);
+            RECT swatchRc = {sx, sy, sx + app->dip(18), sy + app->dip(20)};
             FillRect(hdc, &swatchRc, swatchBrush);
             FrameRect(hdc, &swatchRc, reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
             DeleteObject(swatchBrush);
@@ -1007,6 +1057,7 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 app->view.selectedCountry = -1;
                 app->pendingShiftFrom = -1;
                 app->pendingShiftTo = -1;
+                app->customStatusHint.clear();
                 app->engine.endTurn();
                 app->appendLog(L"Ended turn.");
                 app->refreshUi();
@@ -1017,7 +1068,8 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 hwnd,
                 L"KsirK — Native Windows Controls Guide:\n\n"
                 L"1. Deployment / Reinforcements:\n"
-                L"   • Left-click your territory to place +1 army (Right-click for +5).\n"
+                L"   • Your territories are highlighted with golden rings.\n"
+                L"   • Left-click any of your territories to deploy +1 army (Right-click for +5).\n"
                 L"   • Or click Auto-Place to deploy remaining armies automatically.\n\n"
                 L"2. Attacking:\n"
                 L"   • Click one of your territories with 2+ armies (highlights gold).\n"
@@ -1050,6 +1102,7 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             KillTimer(hwnd, TIMER_CLEAR_BATTLE);
             if (app->uiFont) DeleteObject(app->uiFont);
             if (app->boldFont) DeleteObject(app->boldFont);
+            if (app->listFont) DeleteObject(app->listFont);
         }
         PostQuitMessage(0);
         return 0;
@@ -1110,12 +1163,23 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
     mainWc.lpszClassName = L"KsirKWin32MainClass";
     RegisterClassExW(&mainWc);
 
+    // Compute DPI-scaled initial window size centered on primary monitor work area
+    const UINT initialDpi = queryWindowDpi(nullptr);
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int maxW = workArea.right - workArea.left;
+    const int maxH = workArea.bottom - workArea.top;
+    const int winW = std::min(maxW - 40, MulDiv(1360, static_cast<int>(initialDpi), 96));
+    const int winH = std::min(maxH - 40, MulDiv(840, static_cast<int>(initialDpi), 96));
+    const int winX = workArea.left + (maxW - winW) / 2;
+    const int winY = workArea.top + (maxH - winH) / 2;
+
     HWND hwnd = CreateWindowExW(
         0,
         L"KsirKWin32MainClass",
         L"KsirK — Native Windows Edition",
         WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1360, 840,
+        winX, winY, winW, winH,
         nullptr,
         buildMainMenu(),
         hInstance,
@@ -1125,7 +1189,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
         return 1;
     }
 
-    // Load map.png and map-mask.png into GPU Direct2D renderer
     const auto mapImgPath = app.skinDir / "Images" / "map.png";
     const auto maskImgPath = app.skinDir / app.loadedWorldDef.mapMaskRelativePath;
     if (!app.renderer.loadSkinBitmaps(mapImgPath, maskImgPath, static_cast<int>(app.loadedWorldDef.countries.size()))) {
@@ -1135,7 +1198,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
         return 1;
     }
 
-    // Start immediately with a default 4-player game (You vs 3 AIs)
     NewGameOptions defaultOpts;
     defaultOpts.useGoals = true;
     defaultOpts.players = {
@@ -1149,7 +1211,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
 
-    // Keyboard accelerators (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+E, Ctrl+G)
     ACCEL accels[] = {
         {FVIRTKEY | FCONTROL, 'N', IDM_FILE_NEW},
         {FVIRTKEY | FCONTROL, 'O', IDM_FILE_OPEN},

@@ -59,6 +59,7 @@ public:
 
     bool initialize(HWND hwnd);
     void resize(UINT width, UINT height);
+    void setDpiScale(float dpiScale);
 
     bool loadSkinBitmaps(
         const std::filesystem::path& mapImagePath,
@@ -80,9 +81,12 @@ private:
     void discardDeviceResources();
     bool loadMapBitmapFromFile(const std::filesystem::path& imagePath);
     void rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, const RenderViewState& view);
+    void drawNationalityFlag(const std::string& nationality, D2D1_POINT_2F anchor, float scale);
+    void createFonts();
     D2D1_RECT_F computeMapDestRect() const;
 
     HWND m_hwnd = nullptr;
+    float m_dpiScale = 1.0f;
     ID2D1Factory* m_d2dFactory = nullptr;
     IDWriteFactory* m_dwriteFactory = nullptr;
     IDWriteTextFormat* m_badgeFont = nullptr;

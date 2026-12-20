@@ -17,6 +17,21 @@ constexpr int IDC_CANCEL_BTN = 3004;
 constexpr int IDC_NAME_BASE = 3100;
 constexpr int IDC_AI_BASE = 3200;
 
+UINT queryWindowDpi(HWND hwnd)
+{
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    static auto fn = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    if (fn && hwnd) {
+        UINT d = fn(hwnd);
+        if (d >= 96) return d;
+    }
+    HDC hdc = GetDC(hwnd);
+    UINT d = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSX)) : 96u;
+    if (hdc) ReleaseDC(hwnd, hdc);
+    return std::max(96u, d);
+}
+
 std::wstring utf8ToWide(const std::string& utf8)
 {
     if (utf8.empty()) return {};
@@ -40,6 +55,7 @@ std::string wideToUtf8(const std::wstring& w)
 struct DialogState {
     const ksirk::core::WorldDefinition* world = nullptr;
     HFONT font = nullptr;
+    UINT dpi = 96;
     NewGameOptions* result = nullptr;
     bool accepted = false;
     bool done = false;
@@ -49,6 +65,8 @@ struct DialogState {
     std::array<HWND, 6> nameEdits{};
     std::array<HWND, 6> aiChecks{};
     std::array<HWND, 6> rowLabels{};
+
+    int dip(int v) const { return MulDiv(v, static_cast<int>(dpi), 96); }
 
     void updateRowEnabled()
     {
@@ -95,6 +113,7 @@ LRESULT CALLBACK newGameDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         st = reinterpret_cast<DialogState*>(cs->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
 
+        auto S = [&](int v) { return st->dip(v); };
         auto setFont = [&](HWND ctrl) {
             if (st->font && ctrl) {
                 SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
@@ -102,61 +121,61 @@ LRESULT CALLBACK newGameDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         };
 
         HWND lblCount = CreateWindowExW(0, L"STATIC", L"Number of Players:",
-            WS_CHILD | WS_VISIBLE, 18, 18, 130, 22, hwnd, nullptr, cs->hInstance, nullptr);
+            WS_CHILD | WS_VISIBLE, S(18), S(20), S(150), S(24), hwnd, nullptr, cs->hInstance, nullptr);
         setFont(lblCount);
 
         st->countCombo = CreateWindowExW(0, L"COMBOBOX", nullptr,
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
-            155, 14, 90, 160, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_COUNT_COMBO)), cs->hInstance, nullptr);
+            S(175), S(16), S(115), S(180), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_COUNT_COMBO)), cs->hInstance, nullptr);
         setFont(st->countCombo);
         for (int n = 2; n <= 6; ++n) {
             std::wstring label = std::to_wstring(n) + L" Players";
             SendMessageW(st->countCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         }
-        SendMessageW(st->countCombo, CB_SETCURSEL, 2, 0); // Default: 4 players
+        SendMessageW(st->countCombo, CB_SETCURSEL, 2, 0);
 
         const std::array<const wchar_t*, 6> defaultNames = {
             L"Commander (You)", L"Napoleon", L"Wellington", L"Bismarck", L"Tokugawa", L"Garibaldi"
         };
 
-        int y = 54;
+        int y = 60;
         for (int i = 0; i < 6; ++i) {
-            std::wstring lbl = L"Player " + std::to_wstring(i + 1) + L":";
+            std::wstring lbl = L"P" + std::to_wstring(i + 1) + L":";
             if (st->world && static_cast<std::size_t>(i) < st->world->nationalities.size()) {
-                lbl += L" (" + utf8ToWide(st->world->nationalities[static_cast<std::size_t>(i)].name) + L")";
+                lbl += L" " + utf8ToWide(st->world->nationalities[static_cast<std::size_t>(i)].name);
             }
             st->rowLabels[static_cast<std::size_t>(i)] = CreateWindowExW(0, L"STATIC", lbl.c_str(),
-                WS_CHILD | WS_VISIBLE, 18, y + 3, 145, 22, hwnd, nullptr, cs->hInstance, nullptr);
+                WS_CHILD | WS_VISIBLE, S(18), S(y + 4), S(152), S(24), hwnd, nullptr, cs->hInstance, nullptr);
             setFont(st->rowLabels[static_cast<std::size_t>(i)]);
 
             st->nameEdits[static_cast<std::size_t>(i)] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defaultNames[static_cast<std::size_t>(i)],
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-                168, y, 165, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NAME_BASE + i)), cs->hInstance, nullptr);
+                S(175), S(y), S(195), S(28), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NAME_BASE + i)), cs->hInstance, nullptr);
             setFont(st->nameEdits[static_cast<std::size_t>(i)]);
 
             st->aiChecks[static_cast<std::size_t>(i)] = CreateWindowExW(0, L"BUTTON", L"AI",
                 WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-                345, y + 2, 55, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AI_BASE + i)), cs->hInstance, nullptr);
+                S(382), S(y + 2), S(60), S(24), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AI_BASE + i)), cs->hInstance, nullptr);
             setFont(st->aiChecks[static_cast<std::size_t>(i)]);
             SendMessageW(st->aiChecks[static_cast<std::size_t>(i)], BM_SETCHECK, (i == 0) ? BST_UNCHECKED : BST_CHECKED, 0);
 
-            y += 32;
+            y += 36;
         }
 
         st->goalsCheck = CreateWindowExW(0, L"BUTTON", L"Enable Secret Victory Goals (uncheck for World Domination)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-            18, y + 6, 380, 24, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GOALS_CHECK)), cs->hInstance, nullptr);
+            S(18), S(y + 8), S(430), S(26), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GOALS_CHECK)), cs->hInstance, nullptr);
         setFont(st->goalsCheck);
         SendMessageW(st->goalsCheck, BM_SETCHECK, BST_CHECKED, 0);
 
         HWND btnStart = CreateWindowExW(0, L"BUTTON", L"Start Game",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
-            195, y + 42, 100, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_START_BTN)), cs->hInstance, nullptr);
+            S(225), S(y + 48), S(110), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_START_BTN)), cs->hInstance, nullptr);
         setFont(btnStart);
 
         HWND btnCancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
-            305, y + 42, 95, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CANCEL_BTN)), cs->hInstance, nullptr);
+            S(345), S(y + 48), S(105), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CANCEL_BTN)), cs->hInstance, nullptr);
         setFont(btnCancel);
 
         st->updateRowEnabled();
@@ -218,12 +237,13 @@ bool showNewGameDialog(
     DialogState state;
     state.world = &world;
     state.font = uiFont;
+    state.dpi = queryWindowDpi(owner);
     state.result = &outOptions;
 
     RECT ownerRc{};
     GetWindowRect(owner, &ownerRc);
-    const int dlgW = 432;
-    const int dlgH = 370;
+    const int dlgW = state.dip(480);
+    const int dlgH = state.dip(410);
     const int x = ownerRc.left + std::max<int>(0, ((ownerRc.right - ownerRc.left) - dlgW) / 2);
     const int y = ownerRc.top + std::max<int>(0, ((ownerRc.bottom - ownerRc.top) - dlgH) / 2);
 

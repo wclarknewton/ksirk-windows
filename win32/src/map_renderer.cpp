@@ -51,6 +51,40 @@ MapRenderer::~MapRenderer()
     safeRelease(m_d2dFactory);
 }
 
+void MapRenderer::createFonts()
+{
+    if (!m_dwriteFactory) {
+        return;
+    }
+    safeRelease(m_badgeFont);
+    safeRelease(m_labelFont);
+
+    const float badgePt = 13.0f * m_dpiScale;
+    const float labelPt = 11.5f * m_dpiScale;
+
+    if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, badgePt, L"en-us", &m_badgeFont))
+        && m_badgeFont) {
+        m_badgeFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_badgeFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+
+    if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, labelPt, L"en-us", &m_labelFont))
+        && m_labelFont) {
+        m_labelFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_labelFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+}
+
+void MapRenderer::setDpiScale(float dpiScale)
+{
+    m_dpiScale = std::clamp(dpiScale, 1.0f, 3.0f);
+    createFonts();
+}
+
 bool MapRenderer::initialize(HWND hwnd)
 {
     m_hwnd = hwnd;
@@ -68,34 +102,7 @@ bool MapRenderer::initialize(HWND hwnd)
         return false;
     }
 
-    hr = m_dwriteFactory->CreateTextFormat(
-        L"Segoe UI",
-        nullptr,
-        DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL,
-        13.0f,
-        L"en-us",
-        &m_badgeFont);
-    if (SUCCEEDED(hr) && m_badgeFont) {
-        m_badgeFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        m_badgeFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-
-    hr = m_dwriteFactory->CreateTextFormat(
-        L"Segoe UI",
-        nullptr,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL,
-        10.5f,
-        L"en-us",
-        &m_labelFont);
-    if (SUCCEEDED(hr) && m_labelFont) {
-        m_labelFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        m_labelFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    }
-
+    createFonts();
     return ensureDeviceResources();
 }
 
@@ -114,8 +121,14 @@ bool MapRenderer::ensureDeviceResources()
         static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left)),
         static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top)));
 
+    // Use explicit 96 DPI so Direct2D coordinates match physical Win32 client pixels 1:1
+    // at any monitor DPI scaling (100%, 125%, 150%, 200%, etc.), guaranteeing exact hit-testing.
+    D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties();
+    rtProps.dpiX = 96.0f;
+    rtProps.dpiY = 96.0f;
+
     HRESULT hr = m_d2dFactory->CreateHwndRenderTarget(
-        D2D1::RenderTargetProperties(),
+        rtProps,
         D2D1::HwndRenderTargetProperties(m_hwnd, size),
         &m_renderTarget);
     if (FAILED(hr) || !m_renderTarget) {
@@ -256,9 +269,10 @@ D2D1_RECT_F MapRenderer::computeMapDestRect() const
     if (!m_renderTarget) {
         return D2D1::RectF(0, 0, 1, 1);
     }
+    // Render target is explicitly locked to 96 DPI -> rtSize is in physical client pixels.
     const D2D1_SIZE_F rtSize = m_renderTarget->GetSize();
-    const float mapW = m_mapBitmap ? m_mapBitmap->GetSize().width : static_cast<float>(std::max(1, m_maskWidth));
-    const float mapH = m_mapBitmap ? m_mapBitmap->GetSize().height : static_cast<float>(std::max(1, m_maskHeight));
+    const float mapW = static_cast<float>(std::max(1, m_maskWidth));
+    const float mapH = static_cast<float>(std::max(1, m_maskHeight));
 
     const float scaleX = rtSize.width / mapW;
     const float scaleY = rtSize.height / mapH;
@@ -277,12 +291,6 @@ std::optional<D2D1_POINT_2F> MapRenderer::clientToMap(float clientX, float clien
     if (!m_renderTarget || m_maskWidth <= 0 || m_maskHeight <= 0) {
         return std::nullopt;
     }
-    // Convert physical client pixels to Direct2D DIPs
-    FLOAT dpiX = 96.0f;
-    FLOAT dpiY = 96.0f;
-    m_renderTarget->GetDpi(&dpiX, &dpiY);
-    const float dipX = clientX * 96.0f / dpiX;
-    const float dipY = clientY * 96.0f / dpiY;
 
     const D2D1_RECT_F dst = computeMapDestRect();
     const float drawW = dst.right - dst.left;
@@ -290,12 +298,12 @@ std::optional<D2D1_POINT_2F> MapRenderer::clientToMap(float clientX, float clien
     if (drawW <= 0.0f || drawH <= 0.0f) {
         return std::nullopt;
     }
-    if (dipX < dst.left || dipX >= dst.right || dipY < dst.top || dipY >= dst.bottom) {
+    if (clientX < dst.left || clientX >= dst.right || clientY < dst.top || clientY >= dst.bottom) {
         return std::nullopt;
     }
 
-    const float mx = (dipX - dst.left) * static_cast<float>(m_maskWidth) / drawW;
-    const float my = (dipY - dst.top) * static_cast<float>(m_maskHeight) / drawH;
+    const float mx = (clientX - dst.left) * static_cast<float>(m_maskWidth) / drawW;
+    const float my = (clientY - dst.top) * static_cast<float>(m_maskHeight) / drawH;
     return D2D1::Point2F(mx, my);
 }
 
@@ -308,6 +316,109 @@ std::optional<int> MapRenderer::hitTestClient(float clientX, float clientY) cons
     return m_mapMask.countryAt(mapPt->x, mapPt->y, 1.0);
 }
 
+void MapRenderer::drawNationalityFlag(const std::string& nationality, D2D1_POINT_2F anchor, float scale)
+{
+    const float fw = 26.0f * scale;
+    const float fh = 17.0f * scale;
+    const float poleH = 26.0f * scale;
+
+    // Flag rectangle positioned cleanly to the right of its flagpole
+    const float x = anchor.x - fw * 0.35f;
+    const float y = anchor.y - poleH;
+    const D2D1_RECT_F rc = D2D1::RectF(x, y, x + fw, y + fh);
+
+    // Subtle drop shadow under flag
+    m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
+    m_renderTarget->FillRectangle(D2D1::RectF(x + 2.0f * scale, y + 2.0f * scale, x + fw + 2.0f * scale, y + fh + 2.0f * scale), m_brush);
+
+    // Flagpole + finial knob
+    m_brush->SetColor(D2D1::ColorF(0.18f, 0.16f, 0.14f, 0.95f));
+    m_renderTarget->DrawLine(D2D1::Point2F(x, y - 1.0f * scale), D2D1::Point2F(x, y + poleH), m_brush, 2.0f * scale);
+    m_brush->SetColor(D2D1::ColorF(0.95f, 0.80f, 0.25f, 1.0f));
+    m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y - 1.5f * scale), 2.2f * scale, 2.2f * scale), m_brush);
+
+    if (nationality == "France") {
+        const float third = fw / 3.0f;
+        m_brush->SetColor(D2D1::ColorF(0.00f, 0.21f, 0.62f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x, y, x + third, y + fh), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.98f, 0.98f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x + third, y, x + third * 2.0f, y + fh), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.86f, 0.14f, 0.19f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x + third * 2.0f, y, x + fw, y + fh), m_brush);
+    } else if (nationality == "Italy") {
+        const float third = fw / 3.0f;
+        m_brush->SetColor(D2D1::ColorF(0.00f, 0.55f, 0.27f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x, y, x + third, y + fh), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.98f, 0.98f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x + third, y, x + third * 2.0f, y + fh), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.81f, 0.15f, 0.20f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x + third * 2.0f, y, x + fw, y + fh), m_brush);
+    } else if (nationality == "Belgium") {
+        const float third = fw / 3.0f;
+        m_brush->SetColor(D2D1::ColorF(0.08f, 0.08f, 0.08f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x, y, x + third, y + fh), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.85f, 0.15f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x + third, y, x + third * 2.0f, y + fh), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.85f, 0.15f, 0.18f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x + third * 2.0f, y, x + fw, y + fh), m_brush);
+    } else if (nationality == "Japan") {
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.98f, 0.98f));
+        m_renderTarget->FillRectangle(rc, m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.76f, 0.05f, 0.18f));
+        m_renderTarget->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(x + fw * 0.5f, y + fh * 0.5f), fh * 0.30f, fh * 0.30f),
+            m_brush);
+    } else if (nationality == "United Kingdom") {
+        // Navy background
+        m_brush->SetColor(D2D1::ColorF(0.01f, 0.13f, 0.41f));
+        m_renderTarget->FillRectangle(rc, m_brush);
+        // White diagonals
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.98f, 0.98f));
+        m_renderTarget->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x + fw, y + fh), m_brush, 3.0f * scale);
+        m_renderTarget->DrawLine(D2D1::Point2F(x + fw, y), D2D1::Point2F(x, y + fh), m_brush, 3.0f * scale);
+        // Red diagonals
+        m_brush->SetColor(D2D1::ColorF(0.80f, 0.08f, 0.17f));
+        m_renderTarget->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x + fw, y + fh), m_brush, 1.3f * scale);
+        m_renderTarget->DrawLine(D2D1::Point2F(x + fw, y), D2D1::Point2F(x, y + fh), m_brush, 1.3f * scale);
+        // White central cross
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.98f, 0.98f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x, y + fh * 0.36f, x + fw, y + fh * 0.64f), m_brush);
+        m_renderTarget->FillRectangle(D2D1::RectF(x + fw * 0.40f, y, x + fw * 0.60f, y + fh), m_brush);
+        // Red St. George cross
+        m_brush->SetColor(D2D1::ColorF(0.80f, 0.08f, 0.17f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x, y + fh * 0.42f, x + fw, y + fh * 0.58f), m_brush);
+        m_renderTarget->FillRectangle(D2D1::RectF(x + fw * 0.44f, y, x + fw * 0.56f, y + fh), m_brush);
+    } else if (nationality == "United States") {
+        // 7 alternating red/white stripes
+        const int stripes = 7;
+        const float sh = fh / static_cast<float>(stripes);
+        for (int s = 0; s < stripes; ++s) {
+            m_brush->SetColor((s % 2 == 0) ? D2D1::ColorF(0.78f, 0.12f, 0.18f) : D2D1::ColorF(0.98f, 0.98f, 0.98f));
+            m_renderTarget->FillRectangle(D2D1::RectF(x, y + sh * s, x + fw, y + sh * (s + 1)), m_brush);
+        }
+        // Blue canton + tiny white star dots
+        const float cw = fw * 0.45f;
+        const float ch = fh * 0.56f;
+        m_brush->SetColor(D2D1::ColorF(0.06f, 0.18f, 0.46f));
+        m_renderTarget->FillRectangle(D2D1::RectF(x, y, x + cw, y + ch), m_brush);
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.98f, 0.98f));
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                const float sx = x + cw * (0.16f + 0.22f * c);
+                const float sy = y + ch * (0.22f + 0.28f * r);
+                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sx, sy), 0.7f * scale, 0.7f * scale), m_brush);
+            }
+        }
+    } else {
+        m_brush->SetColor(D2D1::ColorF(0.6f, 0.6f, 0.6f));
+        m_renderTarget->FillRectangle(rc, m_brush);
+    }
+
+    // Crisp dark outline around the flag
+    m_brush->SetColor(D2D1::ColorF(0.10f, 0.10f, 0.12f, 0.90f));
+    m_renderTarget->DrawRectangle(rc, m_brush, 1.0f * scale);
+}
+
 void MapRenderer::rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, const RenderViewState& view)
 {
     if (!m_renderTarget || m_maskWidth <= 0 || m_maskHeight <= 0 || m_maskCache.empty()) {
@@ -316,32 +427,37 @@ void MapRenderer::rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, co
 
     const auto& countries = engine.countries();
     const std::size_t countryCount = countries.size();
+    const int curPid = engine.currentPlayerId();
+    const auto phase = engine.phase();
+    const bool isHumanPlacement = (phase == ksirk::core::GamePhase::InitialDistribution
+        || phase == ksirk::core::GamePhase::DistributeArmies)
+        && curPid >= 0
+        && static_cast<std::size_t>(curPid) < engine.players().size()
+        && !engine.players()[static_cast<std::size_t>(curPid)].isAI;
 
-    // Precompute premultiplied BGRA color per country index (0..countryCount-1)
     std::vector<std::array<std::uint8_t, 4>> palette(256, {0, 0, 0, 0});
 
     for (std::size_t i = 0; i < countryCount && i < 255; ++i) {
         const int idx = static_cast<int>(i);
         PlayerColor base = getPlayerColor(countries[i].ownerPlayerId);
-        std::uint8_t alpha = 72; // Subtle territory ownership tint
+        std::uint8_t alpha = 64;
 
-        if (idx == view.selectedCountry) {
-            // Bright golden highlight for selected source territory
+        if (isHumanPlacement && countries[i].ownerPlayerId == curPid) {
+            // Clearly illuminate all territories the human player can deploy armies onto
+            alpha = (idx == view.hoveredCountry) ? 165 : 122;
+        } else if (idx == view.selectedCountry) {
             base = {255, 224, 64};
             alpha = 155;
         } else if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, idx)) {
-            // Vivid red highlight for valid attack targets
             base = {255, 64, 64};
-            alpha = (idx == view.hoveredCountry) ? 175 : 135;
+            alpha = (idx == view.hoveredCountry) ? 180 : 138;
         } else if (view.selectedCountry >= 0 && view.showShiftTargets && engine.canShift(view.selectedCountry, idx)) {
-            // Vivid cyan highlight for valid fortification targets
             base = {48, 220, 255};
-            alpha = (idx == view.hoveredCountry) ? 175 : 135;
+            alpha = (idx == view.hoveredCountry) ? 180 : 138;
         } else if (idx == view.hoveredCountry) {
             alpha = 128;
         }
 
-        // Premultiply for D2D1_ALPHA_MODE_PREMULTIPLIED BGRA
         const auto premul = [alpha](std::uint8_t ch) -> std::uint8_t {
             return static_cast<std::uint8_t>((static_cast<unsigned int>(ch) * alpha + 127u) / 255u);
         };
@@ -400,6 +516,7 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
     const float mapH = static_cast<float>(std::max(1, m_maskHeight));
     const float scaleX = drawW / mapW;
     const float scaleY = drawH / mapH;
+    const float uiScale = std::max(0.85f, std::min(scaleX, scaleY));
 
     auto mapToScreen = [&](double mx, double my) -> D2D1_POINT_2F {
         return D2D1::Point2F(
@@ -414,9 +531,11 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
         m_renderTarget->DrawBitmap(m_overlayBitmap, dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     }
 
-    // Draw battle arrow if an attack just happened
     const auto& world = engine.world();
     const auto& countries = engine.countries();
+    const auto& players = engine.players();
+
+    // Draw battle arrow if an attack just happened
     if (view.battleFromCountry >= 0 && view.battleToCountry >= 0
         && static_cast<std::size_t>(view.battleFromCountry) < world.countries.size()
         && static_cast<std::size_t>(view.battleToCountry) < world.countries.size()) {
@@ -427,65 +546,79 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
             world.countries[static_cast<std::size_t>(view.battleToCountry)].centralPoint.x,
             world.countries[static_cast<std::size_t>(view.battleToCountry)].centralPoint.y);
 
-        m_brush->SetColor(D2D1::ColorF(0.95f, 0.15f, 0.15f, 0.92f));
-        m_renderTarget->DrawLine(p1, p2, m_brush, 4.0f);
+        m_brush->SetColor(D2D1::ColorF(0.98f, 0.16f, 0.16f, 0.94f));
+        m_renderTarget->DrawLine(p1, p2, m_brush, 4.5f * m_dpiScale);
 
-        // Arrowhead
         const float dx = p2.x - p1.x;
         const float dy = p2.y - p1.y;
         const float len = std::hypot(dx, dy);
-        if (len > 12.0f) {
+        if (len > 14.0f) {
             const float ux = dx / len;
             const float uy = dy / len;
-            const float headLen = 14.0f;
-            const float headW = 7.0f;
+            const float headLen = 15.0f * m_dpiScale;
+            const float headW = 7.5f * m_dpiScale;
             const D2D1_POINT_2F left = D2D1::Point2F(p2.x - ux * headLen - uy * headW, p2.y - uy * headLen + ux * headW);
             const D2D1_POINT_2F right = D2D1::Point2F(p2.x - ux * headLen + uy * headW, p2.y - uy * headLen - ux * headW);
-            m_renderTarget->DrawLine(p2, left, m_brush, 3.5f);
-            m_renderTarget->DrawLine(p2, right, m_brush, 3.5f);
+            m_renderTarget->DrawLine(p2, left, m_brush, 3.8f * m_dpiScale);
+            m_renderTarget->DrawLine(p2, right, m_brush, 3.8f * m_dpiScale);
         }
     }
 
-    // Draw army count badges at each country's centralPoint
+    const int curPid = engine.currentPlayerId();
+    const auto phase = engine.phase();
+    const bool isHumanPlacement = (phase == ksirk::core::GamePhase::InitialDistribution
+        || phase == ksirk::core::GamePhase::DistributeArmies)
+        && curPid >= 0
+        && static_cast<std::size_t>(curPid) < players.size()
+        && !players[static_cast<std::size_t>(curPid)].isAI;
+
+    // Pass 1: Draw nationality flags at each territory's flagPoint
+    for (std::size_t i = 0; i < countries.size() && i < world.countries.size(); ++i) {
+        const auto& cDef = world.countries[i];
+        const int ownerId = countries[i].ownerPlayerId;
+        if (ownerId >= 0 && static_cast<std::size_t>(ownerId) < players.size()) {
+            const D2D1_POINT_2F flagPos = mapToScreen(cDef.flagPoint.x, cDef.flagPoint.y);
+            drawNationalityFlag(players[static_cast<std::size_t>(ownerId)].nationality, flagPos, uiScale * 0.92f);
+        }
+    }
+
+    // Pass 2: Draw army count badges at each territory's centralPoint
     for (std::size_t i = 0; i < countries.size() && i < world.countries.size(); ++i) {
         const int idx = static_cast<int>(i);
         const auto& cDef = world.countries[i];
         const auto& cSt = countries[i];
         const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
 
-        const float radius = (idx == view.selectedCountry || idx == view.hoveredCountry) ? 14.5f : 12.5f;
-        const D2D1_ELLIPSE shadowEllipse = D2D1::Ellipse(D2D1::Point2F(center.x + 1.5f, center.y + 1.5f), radius, radius);
-        const D2D1_ELLIPSE badgeEllipse = D2D1::Ellipse(center, radius, radius);
+        const float baseR = ((idx == view.selectedCountry || idx == view.hoveredCountry) ? 14.0f : 12.0f) * m_dpiScale;
+        const D2D1_ELLIPSE shadowEllipse = D2D1::Ellipse(
+            D2D1::Point2F(center.x + 1.5f * m_dpiScale, center.y + 1.5f * m_dpiScale), baseR, baseR);
+        const D2D1_ELLIPSE badgeEllipse = D2D1::Ellipse(center, baseR, baseR);
 
-        // Drop shadow
-        m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f));
+        m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.50f));
         m_renderTarget->FillEllipse(shadowEllipse, m_brush);
 
-        // Owner-colored circle
         m_brush->SetColor(toColorF(getPlayerColor(cSt.ownerPlayerId), 0.96f));
         m_renderTarget->FillEllipse(badgeEllipse, m_brush);
 
-        // Crisp border ring
-        if (idx == view.selectedCountry) {
+        if (idx == view.selectedCountry || (isHumanPlacement && cSt.ownerPlayerId == curPid)) {
             m_brush->SetColor(D2D1::ColorF(1.0f, 0.92f, 0.25f, 1.0f));
-            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.8f);
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.8f * m_dpiScale);
         } else if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, idx)) {
             m_brush->SetColor(D2D1::ColorF(1.0f, 0.25f, 0.25f, 1.0f));
-            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f);
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f * m_dpiScale);
         } else if (view.selectedCountry >= 0 && view.showShiftTargets && engine.canShift(view.selectedCountry, idx)) {
             m_brush->SetColor(D2D1::ColorF(0.2f, 0.95f, 1.0f, 1.0f));
-            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f);
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f * m_dpiScale);
         } else {
             m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
-            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 1.6f);
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 1.6f * m_dpiScale);
         }
 
-        // Army count text
         if (m_badgeFont) {
             const std::wstring countStr = std::to_wstring(cSt.armies);
             const D2D1_RECT_F textRect = D2D1::RectF(
-                center.x - radius, center.y - radius,
-                center.x + radius, center.y + radius);
+                center.x - baseR, center.y - baseR,
+                center.x + baseR, center.y + baseR);
             m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
             m_renderTarget->DrawText(
                 countStr.c_str(),
@@ -494,24 +627,43 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
                 textRect,
                 m_brush);
         }
+    }
 
-        // Show country name pill when hovered or selected
-        if ((idx == view.hoveredCountry || idx == view.selectedCountry) && m_labelFont) {
-            const std::wstring nameW = utf8ToWide(cDef.name);
-            const float boxW = std::max(72.0f, static_cast<float>(nameW.size()) * 6.8f + 12.0f);
-            const D2D1_ROUNDED_RECT labelBox = D2D1::RoundedRect(
-                D2D1::RectF(center.x - boxW * 0.5f, center.y + radius + 3.0f, center.x + boxW * 0.5f, center.y + radius + 21.0f),
-                4.0f, 4.0f);
-            m_brush->SetColor(D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.86f));
-            m_renderTarget->FillRoundedRectangle(labelBox, m_brush);
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
-            m_renderTarget->DrawText(
-                nameW.c_str(),
-                static_cast<UINT32>(nameW.size()),
-                m_labelFont,
-                D2D1::RectF(labelBox.rect.left + 2.0f, labelBox.rect.top + 2.0f, labelBox.rect.right - 2.0f, labelBox.rect.bottom),
-                m_brush);
+    // Pass 3: Draw hovered/selected territory name pill on top of everything
+    for (int idx : {view.selectedCountry, view.hoveredCountry}) {
+        if (idx < 0 || static_cast<std::size_t>(idx) >= world.countries.size()) {
+            continue;
         }
+        if (idx == view.selectedCountry && view.selectedCountry == view.hoveredCountry) {
+            continue; // draw once
+        }
+        if (!m_labelFont) {
+            continue;
+        }
+        const auto& cDef = world.countries[static_cast<std::size_t>(idx)];
+        const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
+        const float badgeR = 14.0f * m_dpiScale;
+
+        const std::wstring nameW = utf8ToWide(cDef.name);
+        const float boxW = std::max(84.0f * m_dpiScale, static_cast<float>(nameW.size()) * 7.8f * m_dpiScale + 18.0f * m_dpiScale);
+        const float boxH = 22.0f * m_dpiScale;
+        const D2D1_ROUNDED_RECT labelBox = D2D1::RoundedRect(
+            D2D1::RectF(
+                center.x - boxW * 0.5f,
+                center.y + badgeR + 4.0f * m_dpiScale,
+                center.x + boxW * 0.5f,
+                center.y + badgeR + 4.0f * m_dpiScale + boxH),
+            5.0f * m_dpiScale, 5.0f * m_dpiScale);
+
+        m_brush->SetColor(D2D1::ColorF(0.07f, 0.09f, 0.13f, 0.90f));
+        m_renderTarget->FillRoundedRectangle(labelBox, m_brush);
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+        m_renderTarget->DrawText(
+            nameW.c_str(),
+            static_cast<UINT32>(nameW.size()),
+            m_labelFont,
+            labelBox.rect,
+            m_brush);
     }
 
     const HRESULT hr = m_renderTarget->EndDraw();
