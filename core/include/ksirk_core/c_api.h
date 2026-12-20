@@ -52,6 +52,31 @@ typedef struct KsirkAttackResultC {
     int32_t winner_player_id;
 } KsirkAttackResultC;
 
+typedef enum KsirkPixelFormatC {
+    KSIRK_PIXEL_RGB24 = 0,
+    KSIRK_PIXEL_RGBA32 = 1,
+    KSIRK_PIXEL_BGRA32 = 2,
+    KSIRK_PIXEL_GRAY8 = 3
+} KsirkPixelFormatC;
+
+typedef enum KsirkAiActionC {
+    KSIRK_AI_NONE = 0,
+    KSIRK_AI_PLACED_ARMIES = 1,
+    KSIRK_AI_ATTACKED = 2,
+    KSIRK_AI_INVADED = 3,
+    KSIRK_AI_SHIFTED = 4,
+    KSIRK_AI_ENDED_TURN = 5
+} KsirkAiActionC;
+
+typedef struct KsirkAiStepResultC {
+    KsirkAiActionC action;
+    int32_t player_id;
+    int32_t from_country_index;
+    int32_t to_country_index;
+    uint32_t army_count;
+    KsirkAttackResultC attack_result;
+} KsirkAiStepResultC;
+
 KSIRK_CORE_API KsirkEngineHandle* ksirk_engine_create(void);
 KSIRK_CORE_API void ksirk_engine_destroy(KsirkEngineHandle* handle);
 
@@ -103,6 +128,32 @@ KSIRK_CORE_API int32_t ksirk_engine_shift(
     uint32_t count);
 
 KSIRK_CORE_API int32_t ksirk_engine_end_turn(KsirkEngineHandle* handle);
+
+// Map mask hit-testing (returns 0-based country index, or -1 for ocean / out of bounds)
+KSIRK_CORE_API int32_t ksirk_engine_load_map_mask_file(
+    KsirkEngineHandle* handle,
+    const char* mask_image_utf8);
+
+KSIRK_CORE_API int32_t ksirk_engine_load_map_mask_pixels(
+    KsirkEngineHandle* handle,
+    int32_t width,
+    int32_t height,
+    const uint8_t* pixels,
+    uint32_t stride_bytes,
+    KsirkPixelFormatC format);
+
+KSIRK_CORE_API int32_t ksirk_engine_country_at(
+    const KsirkEngineHandle* handle,
+    double x,
+    double y,
+    double zoom);
+
+// AI execution
+KSIRK_CORE_API int32_t ksirk_engine_ai_step(
+    KsirkEngineHandle* handle,
+    KsirkAiStepResultC* out_step);
+
+KSIRK_CORE_API int32_t ksirk_engine_ai_play_turn(KsirkEngineHandle* handle);
 
 #ifdef __cplusplus
 }

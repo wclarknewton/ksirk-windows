@@ -1,6 +1,8 @@
 #include "ksirk_core/c_api.h"
 
+#include "ksirk_core/ai_controller.hpp"
 #include "ksirk_core/game_engine.hpp"
+#include "ksirk_core/map_mask.hpp"
 #include "ksirk_core/world_definition.hpp"
 
 #include <filesystem>
@@ -8,7 +10,30 @@
 
 struct KsirkEngineHandle {
     ksirk::core::GameEngine engine;
+    ksirk::core::MapMask mapMask;
+    ksirk::core::AiController ai;
 };
+
+namespace {
+
+void fillAttackResultC(const ksirk::core::AttackOutcome& res, KsirkAttackResultC& out)
+{
+    out.valid = res.valid ? 1 : 0;
+    for (int i = 0; i < 3; ++i) {
+        out.attacker_dice[i] = res.combat.attackerDice[static_cast<std::size_t>(i)];
+    }
+    for (int i = 0; i < 2; ++i) {
+        out.defender_dice[i] = res.combat.defenderDice[static_cast<std::size_t>(i)];
+    }
+    out.attacker_losses = res.combat.attackerLosses;
+    out.defender_losses = res.combat.defenderLosses;
+    out.defender_conquered = res.combat.defenderConquered ? 1 : 0;
+    out.eliminated_player_id = res.eliminatedPlayerId;
+    out.game_over = res.gameOver ? 1 : 0;
+    out.winner_player_id = res.winnerPlayerId;
+}
+
+} // namespace
 
 extern "C" {
 
@@ -140,19 +165,7 @@ int32_t ksirk_engine_attack(
         return 0;
     }
     auto res = handle->engine.attack(from_country_index, to_country_index, attack_dice, defend_dice);
-    out_result->valid = res.valid ? 1 : 0;
-    for (int i = 0; i < 3; ++i) {
-        out_result->attacker_dice[i] = res.combat.attackerDice[static_cast<std::size_t>(i)];
-    }
-    for (int i = 0; i < 2; ++i) {
-        out_result->defender_dice[i] = res.combat.defenderDice[static_cast<std::size_t>(i)];
-    }
-    out_result->attacker_losses = res.combat.attackerLosses;
-    out_result->defender_losses = res.combat.defenderLosses;
-    out_result->defender_conquered = res.combat.defenderConquered ? 1 : 0;
-    out_result->eliminated_player_id = res.eliminatedPlayerId;
-    out_result->game_over = res.gameOver ? 1 : 0;
-    out_result->winner_player_id = res.winnerPlayerId;
+    fillAttackResultC(res, *out_result);
     return res.valid ? 1 : 0;
 }
 
@@ -173,6 +186,86 @@ int32_t ksirk_engine_shift(
 int32_t ksirk_engine_end_turn(KsirkEngineHandle* handle)
 {
     return (handle && handle->engine.endTurn()) ? 1 : 0;
+}
+
+int32_t ksirk_engine_load_map_mask_file(
+    KsirkEngineHandle* handle,
+    const char* mask_image_utf8)
+{
+    if (!handle || !mask_image_utf8) {
+        return 0;
+    }
+    const int count = static_cast<int>(handle->engine.world().countries.size());
+    if (count <= 0) {
+        return 0;
+    }
+    auto res = handle->mapMask.loadFromFile(std::filesystem::path(mask_image_utf8), count);
+    return res.ok ? 1 : 0;
+}
+
+int32_t ksirk_engine_load_map_mask_pixels(
+    KsirkEngineHandle* handle,
+    int32_t width,
+    int32_t height,
+    const uint8_t* pixels,
+    uint32_t stride_bytes,
+    KsirkPixelFormatC format)
+{
+    if (!handle) {
+        return 0;
+    }
+    const int count = static_cast<int>(handle->engine.world().countries.size());
+    if (count <= 0) {
+        return 0;
+    }
+    auto res = handle->mapMask.loadFromPixels(
+        width,
+        height,
+        pixels,
+        stride_bytes,
+        static_cast<ksirk::core::PixelFormat>(format),
+        count);
+    return res.ok ? 1 : 0;
+}
+
+int32_t ksirk_engine_country_at(
+    const KsirkEngineHandle* handle,
+    double x,
+    double y,
+    double zoom)
+{
+    if (!handle) {
+        return -1;
+    }
+    auto idx = handle->mapMask.countryAt(x, y, zoom);
+    return idx.has_value() ? static_cast<int32_t>(*idx) : -1;
+}
+
+int32_t ksirk_engine_ai_step(
+    KsirkEngineHandle* handle,
+    KsirkAiStepResultC* out_step)
+{
+    if (!handle) {
+        return 0;
+    }
+    auto step = handle->ai.step(handle->engine);
+    if (out_step) {
+        out_step->action = static_cast<KsirkAiActionC>(step.action);
+        out_step->player_id = step.playerId;
+        out_step->from_country_index = step.fromCountryIndex;
+        out_step->to_country_index = step.toCountryIndex;
+        out_step->army_count = step.armyCount;
+        fillAttackResultC(step.attackOutcome, out_step->attack_result);
+    }
+    return step.action != ksirk::core::AiActionType::None ? 1 : 0;
+}
+
+int32_t ksirk_engine_ai_play_turn(KsirkEngineHandle* handle)
+{
+    if (!handle) {
+        return 0;
+    }
+    return handle->ai.playTurn(handle->engine);
 }
 
 } // extern "C"

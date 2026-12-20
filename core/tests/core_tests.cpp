@@ -1,6 +1,8 @@
+#include "ksirk_core/ai_controller.hpp"
 #include "ksirk_core/c_api.h"
 #include "ksirk_core/dice.hpp"
 #include "ksirk_core/game_engine.hpp"
+#include "ksirk_core/map_mask.hpp"
 #include "ksirk_core/world_definition.hpp"
 
 #include <cstdlib>
@@ -224,7 +226,121 @@ void testCApiOnRealWorld()
     CHECK(ksirk_engine_get_phase(h) == KSIRK_PHASE_DISTRIBUTE_ARMIES);
     CHECK(ksirk_engine_get_current_player(h) == 1);
 
+    // Load real map-mask.png via C API and verify hit-testing
+    CHECK(ksirk_engine_load_map_mask_file(h, KSIRK_DEFAULT_MAP_MASK) == 1);
+    CHECK(ksirk_engine_country_at(h, 48.0, 220.5, 1.0) == 5);   // Alaska
+    CHECK(ksirk_engine_country_at(h, 244.0, 355.0, 1.0) == 1);  // Eastern US
+    CHECK(ksirk_engine_country_at(h, 0.0, 0.0, 1.0) == -1);     // Ocean
+
+    // Step AI via C API for player 1
+    KsirkAiStepResultC step{};
+    CHECK(ksirk_engine_ai_step(h, &step) == 1);
+    CHECK(step.action == KSIRK_AI_PLACED_ARMIES);
+    CHECK(step.player_id == 1);
+    CHECK(ksirk_engine_ai_play_turn(h) >= 1);
+
     ksirk_engine_destroy(h);
+}
+
+void testMapMaskHitTesting()
+{
+    auto worldRes = loadWorldDefinition(KSIRK_DEFAULT_WORLD_DESKTOP);
+    CHECK(worldRes.ok);
+    if (!worldRes.ok) {
+        return;
+    }
+
+    // 1. Cross-platform pixel buffer loader (2x2 BGRA32)
+    {
+        std::uint8_t bgra[2 * 2 * 4] = {
+            3, 0, 0, 255,    // (0,0) -> blue=3
+            255, 255, 255, 255, // (1,0) -> ocean
+            0, 10, 20, 255,  // (0,1) -> blue=0
+            40, 0, 0, 255,   // (1,1) -> blue=40
+        };
+        MapMask synthetic;
+        auto r = synthetic.loadFromPixels(2, 2, bgra, 2 * 4, PixelFormat::BGRA32, 41);
+        CHECK(r.ok);
+        CHECK(synthetic.countryAt(0, 0) == 3);
+        CHECK(!synthetic.countryAt(1, 0).has_value());
+        CHECK(synthetic.countryAt(0, 1) == 0);
+        CHECK(synthetic.countryAt(1, 1) == 40);
+        CHECK(!synthetic.countryAt(-1, 0).has_value());
+        CHECK(!synthetic.countryAt(2, 0).has_value());
+    }
+
+    // 2. Native Windows WIC loader on real KsirK map-mask.png
+    MapMask mask;
+    auto loadRes = mask.loadFromFile(KSIRK_DEFAULT_MAP_MASK, static_cast<int>(worldRes.world.countries.size()));
+    CHECK(loadRes.ok);
+    if (!loadRes.ok) {
+        std::cerr << "MapMask load error: " << loadRes.error << "\n";
+        return;
+    }
+
+    CHECK(mask.width() == 1024);
+    CHECK(mask.height() == 768);
+
+    auto alaska = worldRes.world.findCountryIndex("Alaska");
+    auto easternUs = worldRes.world.findCountryIndex("Eastern US");
+    auto china = worldRes.world.findCountryIndex("China");
+    CHECK(alaska.has_value() && easternUs.has_value() && china.has_value());
+
+    if (alaska) {
+        const auto pt = worldRes.world.countries[static_cast<std::size_t>(*alaska)].centralPoint;
+        CHECK(mask.countryAt(pt.x, pt.y, 1.0) == *alaska);
+        CHECK(mask.countryAt(pt.x * 1.5, pt.y * 1.5, 1.5) == *alaska);
+    }
+    if (easternUs) {
+        const auto pt = worldRes.world.countries[static_cast<std::size_t>(*easternUs)].centralPoint;
+        CHECK(mask.countryAt(pt.x, pt.y, 1.0) == *easternUs);
+    }
+    if (china) {
+        const auto pt = worldRes.world.countries[static_cast<std::size_t>(*china)].centralPoint;
+        CHECK(mask.countryAt(pt.x, pt.y, 1.0) == *china);
+    }
+    CHECK(!mask.countryAt(0.0, 0.0, 1.0).has_value());
+}
+
+void testAiVsAiFullGameSimulation()
+{
+    auto worldRes = loadWorldDefinition(KSIRK_DEFAULT_WORLD_DESKTOP);
+    CHECK(worldRes.ok);
+    if (!worldRes.ok) {
+        return;
+    }
+
+    GameEngine engine;
+    std::vector<PlayerConfig> players = {
+        {"AI-France", "France", true},
+        {"AI-UK", "United Kingdom", true},
+        {"AI-US", "United States", true},
+        {"AI-Japan", "Japan", true},
+    };
+
+    CHECK(engine.startNewGame(worldRes.world, players, /*useGoals=*/true, /*seed=*/2026));
+
+    AiController ai;
+    int turnsPlayed = 0;
+    int totalSteps = 0;
+    constexpr int maxTurns = 500;
+
+    while (engine.phase() != GamePhase::GameOver && turnsPlayed < maxTurns) {
+        const int steps = ai.playTurn(engine);
+        CHECK(steps > 0);
+        totalSteps += steps;
+        ++turnsPlayed;
+    }
+
+    std::cout << "AI-vs-AI simulation finished in " << turnsPlayed
+              << " player-turns (" << totalSteps << " steps), winner="
+              << engine.winnerPlayerId() << "\n";
+
+    CHECK(engine.phase() == GamePhase::GameOver);
+    CHECK(engine.winnerPlayerId() >= 0 && engine.winnerPlayerId() < 4);
+    if (engine.winnerPlayerId() >= 0) {
+        CHECK(engine.checkGoalReached(engine.winnerPlayerId()));
+    }
 }
 
 } // namespace
@@ -234,7 +350,9 @@ int main()
     testDiceCombatRules();
     testLoadDefaultWorldDesktop();
     testEngineFlowAndRules();
+    testMapMaskHitTesting();
     testCApiOnRealWorld();
+    testAiVsAiFullGameSimulation();
 
     if (g_failures == 0) {
         std::cout << "ALL ksirk_core TESTS PASSED!\n";
