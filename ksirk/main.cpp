@@ -22,7 +22,9 @@ This is the standard main function of a KDE application simplified for KsirK
 #include "kgamewin.h"
 #include "GameLogic/gameautomaton.h"
 #include <KAboutData>
+#ifndef Q_OS_WIN
 #include <KDBusService>
+#endif
 #include <KCrash>
 #include "ksirk_debug.h"
 #include <QApplication>
@@ -35,6 +37,9 @@ int main(int argc, char *argv[])
   qCDebug(KSIRK_LOG) << "Hello KsirK";
 
   QApplication app(argc, argv);
+#ifdef Q_OS_WIN
+  QIcon::setFallbackThemeName(QStringLiteral("breeze"));
+#endif
 
   KLocalizedString::setApplicationDomain(QByteArrayLiteral("ksirk"));
 
@@ -63,7 +68,9 @@ int main(int argc, char *argv[])
   parser.process(app);
   aboutData.processCommandLine(&parser);
 
+#ifndef Q_OS_WIN
   KDBusService service;
+#endif
 
   if (app.isSessionRestored())
   {

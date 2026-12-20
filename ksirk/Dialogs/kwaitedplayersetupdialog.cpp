@@ -36,9 +36,6 @@
 #include <KLocalizedString>
 #include "ksirk_debug.h"
 
-#define _XOPEN_SOURCE_
-#include <unistd.h>
-
 namespace Ksirk
 {
 using namespace GameLogic;

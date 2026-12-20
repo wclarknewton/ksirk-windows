@@ -51,13 +51,15 @@ target_link_libraries(ksirkskineditor
     KF6::I18n
     KF6::Completion
     KF6::CoreAddons
-    KF6::DBusAddons
     KF6::XmlGui
     Qt6::Xml
     Qt6::Svg
     Qt6::Core5Compat
     Qt6::SvgWidgets
  )
+if(NOT WIN32)
+    target_link_libraries(ksirkskineditor KF6::DBusAddons)
+endif()
 
 install( TARGETS ksirkskineditor ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
 

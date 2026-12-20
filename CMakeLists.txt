@@ -40,13 +40,15 @@ find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS
     ConfigWidgets
     CoreAddons
     Crash
-    DBusAddons
     DocTools
     I18n
     NewStuff
     WidgetsAddons
     XmlGui
 )
+if(NOT WIN32)
+    find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS DBusAddons)
+endif()
 
 find_package(KDEGames6 6.0.0 REQUIRED)
 

@@ -76,7 +76,9 @@
 #define USE_UNSTABLE_LIBKDEGAMESPRIVATE_API
 #include <libkdegamesprivate/kgame/kgamechat.h>
 #include <libkdegamesprivate/kgame/kmessageserver.h>
+#ifndef Q_OS_WIN
 #include <sys/utsname.h>
+#endif
 
 namespace Ksirk
 {

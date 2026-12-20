@@ -98,7 +98,6 @@ target_link_libraries(ksirk
     KDEGames6
     KDEGames6Private
     KF6::Crash
-    KF6::DBusAddons
     KF6::I18n
     KF6::XmlGui
     KF6::NewStuffWidgets
@@ -108,6 +107,9 @@ target_link_libraries(ksirk
     Qt6::SvgWidgets
     Qt6::Core5Compat
 )
+if(NOT WIN32)
+    target_link_libraries(ksirk KF6::DBusAddons)
+endif()
 
 install( TARGETS ksirk ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
 
