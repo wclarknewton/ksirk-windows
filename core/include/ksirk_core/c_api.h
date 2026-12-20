@@ -27,7 +27,8 @@ typedef enum KsirkPhase {
     KSIRK_PHASE_DISTRIBUTE_ARMIES = 2,
     KSIRK_PHASE_SELECT_ATTACK = 3,
     KSIRK_PHASE_INVADE = 4,
-    KSIRK_PHASE_GAME_OVER = 5
+    KSIRK_PHASE_GAME_OVER = 5,
+    KSIRK_PHASE_CLAIM_COUNTRIES = 6
 } KsirkPhase;
 
 typedef struct KsirkCountryInfo {
@@ -93,7 +94,8 @@ typedef enum KsirkAiActionC {
     KSIRK_AI_ATTACKED = 2,
     KSIRK_AI_INVADED = 3,
     KSIRK_AI_SHIFTED = 4,
-    KSIRK_AI_ENDED_TURN = 5
+    KSIRK_AI_ENDED_TURN = 5,
+    KSIRK_AI_CLAIMED_COUNTRY = 6
 } KsirkAiActionC;
 
 typedef struct KsirkAiStepResultC {
@@ -163,6 +165,11 @@ KSIRK_CORE_API int32_t ksirk_engine_get_country_info(
 
 KSIRK_CORE_API const char* ksirk_engine_get_country_name(
     const KsirkEngineHandle* handle,
+    int32_t country_index);
+
+KSIRK_CORE_API int32_t ksirk_engine_claim_country(
+    KsirkEngineHandle* handle,
+    int32_t player_id,
     int32_t country_index);
 
 KSIRK_CORE_API int32_t ksirk_engine_place_armies(

@@ -12,6 +12,7 @@ namespace {
 
 constexpr int IDC_COUNT_COMBO = 3001;
 constexpr int IDC_GOALS_CHECK = 3002;
+constexpr int IDC_CLAIM_CHECK = 3005;
 constexpr int IDC_START_BTN = 3003;
 constexpr int IDC_CANCEL_BTN = 3004;
 constexpr int IDC_NAME_BASE = 3100;
@@ -62,6 +63,7 @@ struct DialogState {
 
     HWND countCombo = nullptr;
     HWND goalsCheck = nullptr;
+    HWND claimCheck = nullptr;
     std::array<HWND, 6> nameEdits{};
     std::array<HWND, 6> aiChecks{};
     std::array<HWND, 6> rowLabels{};
@@ -85,6 +87,7 @@ struct DialogState {
         int sel = static_cast<int>(SendMessageW(countCombo, CB_GETCURSEL, 0, 0));
         int count = std::clamp(sel + 2, 2, 6);
         result->useGoals = (SendMessageW(goalsCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        result->claimCountriesManually = (SendMessageW(claimCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
         result->players.clear();
         for (int i = 0; i < count; ++i) {
             wchar_t buf[128]{};
@@ -164,18 +167,24 @@ LRESULT CALLBACK newGameDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         st->goalsCheck = CreateWindowExW(0, L"BUTTON", L"Enable Secret Victory Goals (uncheck for World Domination)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-            S(18), S(y + 8), S(430), S(26), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GOALS_CHECK)), cs->hInstance, nullptr);
+            S(18), S(y + 8), S(440), S(26), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GOALS_CHECK)), cs->hInstance, nullptr);
         setFont(st->goalsCheck);
         SendMessageW(st->goalsCheck, BM_SETCHECK, BST_CHECKED, 0);
 
+        st->claimCheck = CreateWindowExW(0, L"BUTTON", L"Choose starting countries turn-by-turn (classic Risk draft)",
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
+            S(18), S(y + 38), S(440), S(26), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLAIM_CHECK)), cs->hInstance, nullptr);
+        setFont(st->claimCheck);
+        SendMessageW(st->claimCheck, BM_SETCHECK, BST_CHECKED, 0);
+
         HWND btnStart = CreateWindowExW(0, L"BUTTON", L"Start Game",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
-            S(225), S(y + 48), S(110), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_START_BTN)), cs->hInstance, nullptr);
+            S(225), S(y + 76), S(110), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_START_BTN)), cs->hInstance, nullptr);
         setFont(btnStart);
 
         HWND btnCancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
-            S(345), S(y + 48), S(105), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CANCEL_BTN)), cs->hInstance, nullptr);
+            S(345), S(y + 76), S(105), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CANCEL_BTN)), cs->hInstance, nullptr);
         setFont(btnCancel);
 
         st->updateRowEnabled();
@@ -243,7 +252,7 @@ bool showNewGameDialog(
     RECT ownerRc{};
     GetWindowRect(owner, &ownerRc);
     const int dlgW = state.dip(480);
-    const int dlgH = state.dip(410);
+    const int dlgH = state.dip(442);
     const int x = ownerRc.left + std::max<int>(0, ((ownerRc.right - ownerRc.left) - dlgW) / 2);
     const int y = ownerRc.top + std::max<int>(0, ((ownerRc.bottom - ownerRc.top) - dlgH) / 2);
 

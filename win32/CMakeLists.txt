@@ -16,6 +16,7 @@ add_executable(ksirk-win32 WIN32
     src/main.cpp
     src/map_renderer.cpp
     src/new_game_dialog.cpp
+    src/invasion_dialog.cpp
     resources.rc
 )
 

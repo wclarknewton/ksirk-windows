@@ -39,7 +39,8 @@ bool GameEngine::startNewGame(
     WorldDefinition world,
     const std::vector<PlayerConfig>& players,
     bool useGoals,
-    std::optional<std::uint32_t> seed)
+    std::optional<std::uint32_t> seed,
+    bool claimCountriesManually)
 {
     if (world.countries.empty() || players.size() < 2) {
         return false;
@@ -70,19 +71,44 @@ bool GameEngine::startNewGame(
         m_players.push_back(std::move(ps));
     }
 
-    // Assign countries round-robin in random order, 1 initial army per country.
     const std::size_t nCountries = m_world.countries.size();
-    std::vector<int> countryOrder(nCountries);
-    std::iota(countryOrder.begin(), countryOrder.end(), 0);
-    std::shuffle(countryOrder.begin(), countryOrder.end(), shuffleRng);
-
     m_countries.resize(nCountries);
-    for (std::size_t i = 0; i < nCountries; ++i) {
-        const int cIdx = countryOrder[i];
-        const int owner = static_cast<int>(i % m_players.size());
-        m_countries[cIdx].countryIndex = cIdx;
-        m_countries[cIdx].ownerPlayerId = owner;
-        m_countries[cIdx].armies = 1;
+
+    // KsirK's exact initial army pool (kgamewin.cpp:1233):
+    //   initialTotal = floor(nbCountries * 2.5 / nbPlayers)
+    const auto initialTotal = static_cast<std::uint32_t>(
+        (static_cast<double>(nCountries) * 2.5) / static_cast<double>(m_players.size()));
+
+    if (claimCountriesManually) {
+        for (std::size_t i = 0; i < nCountries; ++i) {
+            m_countries[i].countryIndex = static_cast<int>(i);
+            m_countries[i].ownerPlayerId = -1;
+            m_countries[i].armies = 0;
+        }
+        const std::uint32_t minForClaims = static_cast<std::uint32_t>((nCountries + m_players.size() - 1) / m_players.size()) + 3u;
+        const std::uint32_t pool = std::max(initialTotal, minForClaims);
+        for (auto& p : m_players) {
+            p.availableArmies = pool;
+        }
+    } else {
+        // Assign countries round-robin in random order, 1 initial army per country.
+        std::vector<int> countryOrder(nCountries);
+        std::iota(countryOrder.begin(), countryOrder.end(), 0);
+        std::shuffle(countryOrder.begin(), countryOrder.end(), shuffleRng);
+
+        for (std::size_t i = 0; i < nCountries; ++i) {
+            const int cIdx = countryOrder[i];
+            const int owner = static_cast<int>(i % m_players.size());
+            m_countries[cIdx].countryIndex = cIdx;
+            m_countries[cIdx].ownerPlayerId = owner;
+            m_countries[cIdx].armies = 1;
+        }
+
+        // Subtract 1 army per already-owned country (gameautomaton.cpp:1803)
+        for (auto& p : m_players) {
+            const std::uint32_t owned = countOwnedCountries(p.id);
+            p.availableArmies = (initialTotal > owned) ? (initialTotal - owned) : 3u;
+        }
     }
 
     // Assign goals if enabled and world defines goals.
@@ -108,13 +134,8 @@ bool GameEngine::startNewGame(
         }
     }
 
-    // Grant initial reinforcement armies to each player (matching KsirK's start-of-game pool).
-    for (auto& p : m_players) {
-        p.availableArmies = computeReinforcements(p.id);
-    }
-
     m_currentPlayerId = 0;
-    setPhase(GamePhase::InitialDistribution);
+    setPhase(claimCountriesManually ? GamePhase::ClaimCountries : GamePhase::InitialDistribution);
     return true;
 }
 
@@ -123,6 +144,17 @@ std::uint32_t GameEngine::countOwnedCountries(int playerId) const
     std::uint32_t count = 0;
     for (const auto& c : m_countries) {
         if (c.ownerPlayerId == playerId) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::uint32_t GameEngine::countUnclaimedCountries() const
+{
+    std::uint32_t count = 0;
+    for (const auto& c : m_countries) {
+        if (c.ownerPlayerId < 0) {
             ++count;
         }
     }
@@ -288,6 +320,53 @@ bool GameEngine::checkGoalReached(int playerId) const
     }
     }
     return false;
+}
+
+bool GameEngine::claimCountry(int playerId, int countryIndex)
+{
+    if (m_phase != GamePhase::ClaimCountries) {
+        return false;
+    }
+    if (playerId != m_currentPlayerId || !isValidCountry(countryIndex)) {
+        return false;
+    }
+    auto& country = m_countries[countryIndex];
+    if (country.ownerPlayerId >= 0) {
+        return false;
+    }
+
+    auto& player = m_players[playerId];
+    country.ownerPlayerId = playerId;
+    country.armies = 1;
+    if (player.availableArmies > 0) {
+        --player.availableArmies;
+    }
+
+    if (m_observer) {
+        m_observer->onArmiesChanged(countryIndex, country.ownerPlayerId, country.armies);
+    }
+
+    if (countUnclaimedCountries() == 0) {
+        // All countries claimed! Find first player with remaining initial armies.
+        int firstDeploy = -1;
+        for (std::size_t i = 0; i < m_players.size(); ++i) {
+            if (m_players[i].availableArmies > 0) {
+                firstDeploy = static_cast<int>(i);
+                break;
+            }
+        }
+        if (firstDeploy >= 0) {
+            m_currentPlayerId = firstDeploy;
+            setPhase(GamePhase::InitialDistribution);
+        } else {
+            m_currentPlayerId = 0;
+            setPhase(GamePhase::SelectAttack);
+        }
+    } else {
+        m_currentPlayerId = static_cast<int>((m_currentPlayerId + 1) % m_players.size());
+        setPhase(GamePhase::ClaimCountries);
+    }
+    return true;
 }
 
 bool GameEngine::placeArmies(int playerId, int countryIndex, std::uint32_t count)
@@ -558,7 +637,9 @@ bool GameEngine::restoreSnapshot(
         if (c.countryIndex != static_cast<int>(i)) {
             return false;
         }
-        if (c.ownerPlayerId < 0 || static_cast<std::size_t>(c.ownerPlayerId) >= snapshot.players.size()) {
+        const bool allowUnclaimed = (snapshot.phase == GamePhase::ClaimCountries);
+        if ((!allowUnclaimed && c.ownerPlayerId < 0)
+            || (c.ownerPlayerId >= 0 && static_cast<std::size_t>(c.ownerPlayerId) >= snapshot.players.size())) {
             return false;
         }
     }

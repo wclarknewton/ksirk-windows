@@ -11,12 +11,13 @@
 namespace ksirk::core {
 
 enum class GamePhase {
-    Setup,
-    InitialDistribution,
-    DistributeArmies,
-    SelectAttack,
-    Invade,
-    GameOver,
+    Setup = 0,
+    InitialDistribution = 1,
+    DistributeArmies = 2,
+    SelectAttack = 3,
+    Invade = 4,
+    GameOver = 5,
+    ClaimCountries = 6,
 };
 
 struct PlayerConfig {
@@ -75,11 +76,14 @@ public:
     void setObserver(IGameObserver* observer) { m_observer = observer; }
 
     // Initialize a new game on the given WorldDefinition.
+    // If claimCountriesManually is true, starts in GamePhase::ClaimCountries so
+    // players pick their starting territories turn-by-turn before deploying remaining armies.
     bool startNewGame(
         WorldDefinition world,
         const std::vector<PlayerConfig>& players,
         bool useGoals = true,
-        std::optional<std::uint32_t> seed = std::nullopt);
+        std::optional<std::uint32_t> seed = std::nullopt,
+        bool claimCountriesManually = false);
 
     // State accessors
     const WorldDefinition& world() const { return m_world; }
@@ -120,6 +124,7 @@ public:
 
     // Queries
     std::uint32_t countOwnedCountries(int playerId) const;
+    std::uint32_t countUnclaimedCountries() const;
     std::optional<int> continentOwner(int continentIndex) const;
     std::uint32_t computeReinforcements(int playerId) const;
     bool areNeighbours(int countryA, int countryB) const;
@@ -128,6 +133,7 @@ public:
     bool checkGoalReached(int playerId) const;
 
     // Actions
+    bool claimCountry(int playerId, int countryIndex);
     bool placeArmies(int playerId, int countryIndex, std::uint32_t count);
     AttackOutcome attack(
         int fromCountryIndex,

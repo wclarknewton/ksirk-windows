@@ -1,3 +1,4 @@
+#include "invasion_dialog.hpp"
 #include "map_renderer.hpp"
 #include "new_game_dialog.hpp"
 
@@ -47,6 +48,7 @@ constexpr int IDC_FASTAI_CHECK = 2008;
 constexpr int IDC_PLAYERS_LIST = 2009;
 constexpr int IDC_LOG_LIST = 2010;
 constexpr int IDC_STATUSBAR = 2011;
+constexpr int IDC_AUTOATK_CHECK = 2012;
 
 constexpr UINT_PTR TIMER_AI_STEP = 1;
 constexpr UINT_PTR TIMER_CLEAR_BATTLE = 2;
@@ -110,6 +112,7 @@ std::wstring phaseDisplayName(GamePhase p)
 {
     switch (p) {
     case GamePhase::Setup: return L"Setup";
+    case GamePhase::ClaimCountries: return L"Draft Countries";
     case GamePhase::InitialDistribution: return L"Initial Deployment";
     case GamePhase::DistributeArmies: return L"Reinforcements";
     case GamePhase::SelectAttack: return L"Attack & Fortify";
@@ -184,6 +187,7 @@ struct AppState {
     HWND lblCountryInfo = nullptr;
     HWND lblDice = nullptr;
     HWND diceCombo = nullptr;
+    HWND autoAttackCheck = nullptr;
     HWND fortifyCheck = nullptr;
     HWND lblMove = nullptr;
     HWND moveSlider = nullptr;
@@ -237,6 +241,7 @@ struct AppState {
         apply(lblCountryInfo, uiFont);
         apply(lblDice, uiFont);
         apply(diceCombo, uiFont);
+        apply(autoAttackCheck, uiFont);
         apply(fortifyCheck, uiFont);
         apply(fastAiCheck, uiFont);
         apply(lblMove, uiFont);
@@ -348,7 +353,9 @@ struct AppState {
 
             std::wostringstream pinfo;
             pinfo << L"Phase: " << phaseDisplayName(phase);
-            if (phase == GamePhase::InitialDistribution || phase == GamePhase::DistributeArmies) {
+            if (phase == GamePhase::ClaimCountries) {
+                pinfo << L" — " << engine.countUnclaimedCountries() << L" unclaimed";
+            } else if (phase == GamePhase::InitialDistribution || phase == GamePhase::DistributeArmies) {
                 pinfo << L" — " << p.availableArmies << L" armies to deploy";
             } else if (phase == GamePhase::GameOver && engine.winnerPlayerId() >= 0) {
                 pinfo << L" — Winner: "
@@ -361,7 +368,6 @@ struct AppState {
         if (inspectIdx >= 0 && static_cast<std::size_t>(inspectIdx) < engine.countries().size()) {
             const auto& cDef = engine.world().countries[static_cast<std::size_t>(inspectIdx)];
             const auto& cSt = engine.countries()[static_cast<std::size_t>(inspectIdx)];
-            const auto& owner = engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)];
             const int contIdx = continentOf(inspectIdx);
             std::wostringstream ci;
             ci << L" " << utf8ToWide(cDef.name);
@@ -369,20 +375,28 @@ struct AppState {
                 const auto& cont = engine.world().continents[static_cast<std::size_t>(contIdx)];
                 ci << L"  [" << utf8ToWide(cont.name) << L" +" << cont.bonus << L"]";
             }
-            ci << L"\r\n Owner: " << utf8ToWide(owner.name) << L" (" << utf8ToWide(owner.nationality) << L")"
-               << L"  |  Armies: " << cSt.armies;
+            if (cSt.ownerPlayerId >= 0) {
+                const auto& owner = engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)];
+                ci << L"\r\n Owner: " << utf8ToWide(owner.name) << L" (" << utf8ToWide(owner.nationality) << L")"
+                   << L"  |  Armies: " << cSt.armies;
+            } else {
+                ci << L"\r\n Owner: Unclaimed  (click to claim!)";
+            }
             SetWindowTextW(lblCountryInfo, ci.str().c_str());
         } else {
             SetWindowTextW(lblCountryInfo, L" Hover or click any territory on the map.\r\n ");
         }
 
         const bool human = isCurrentPlayerHuman();
+        const bool isClaim = (phase == GamePhase::ClaimCountries);
         const bool isPlacement = (phase == GamePhase::InitialDistribution || phase == GamePhase::DistributeArmies);
         const bool isAttack = (phase == GamePhase::SelectAttack);
         const bool isInvade = (phase == GamePhase::Invade);
 
-        EnableWindow(btnAutoPlace, (human && isPlacement) ? TRUE : FALSE);
+        SetWindowTextW(btnAutoPlace, isClaim ? L"Auto-Claim" : L"Auto-Place");
+        EnableWindow(btnAutoPlace, (human && (isClaim || isPlacement)) ? TRUE : FALSE);
         EnableWindow(diceCombo, (human && isAttack) ? TRUE : FALSE);
+        EnableWindow(autoAttackCheck, (human && isAttack) ? TRUE : FALSE);
         EnableWindow(fortifyCheck, (human && isAttack && !engine.shiftedThisTurn()) ? TRUE : FALSE);
         EnableWindow(btnEndTurn, (human && isAttack) ? TRUE : FALSE);
         EnableWindow(btnGoal, (pid >= 0) ? TRUE : FALSE);
@@ -425,23 +439,29 @@ struct AppState {
         if (view.hoveredCountry >= 0 && static_cast<std::size_t>(view.hoveredCountry) < engine.countries().size()) {
             const auto& cDef = engine.world().countries[static_cast<std::size_t>(view.hoveredCountry)];
             const auto& cSt = engine.countries()[static_cast<std::size_t>(view.hoveredCountry)];
-            sbLeft = utf8ToWide(cDef.name) + L" — "
-                + utf8ToWide(engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)].name)
-                + L" (" + std::to_wstring(cSt.armies) + L" armies)";
+            if (cSt.ownerPlayerId >= 0) {
+                sbLeft = utf8ToWide(cDef.name) + L" — "
+                    + utf8ToWide(engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)].name)
+                    + L" (" + std::to_wstring(cSt.armies) + L" armies)";
+            } else {
+                sbLeft = utf8ToWide(cDef.name) + L" — Unclaimed";
+            }
         }
         std::wstring sbRight;
         if (!customStatusHint.empty()) {
             sbRight = customStatusHint;
         } else if (!human && phase != GamePhase::GameOver) {
             sbRight = L"AI is taking its turn...";
+        } else if (isClaim) {
+            sbRight = L"Draft Phase: Click any unclaimed (?) territory to choose it as yours!";
         } else if (isPlacement) {
             sbRight = L"Left-click YOUR golden-ringed territory (+1 army), Right-click (+5), or click Auto-Place.";
         } else if (isInvade) {
-            sbRight = L"Select invasion army count on the slider and click Confirm Move.";
+            sbRight = L"Choose invasion armies and click Move.";
         } else if (isAttack && view.showShiftTargets) {
-            sbRight = L"Fortify Mode: Click your territory (2+ armies), then a glowing cyan neighbor.";
+            sbRight = L"Fortify Mode: Drag or click from your territory to a cyan neighbor.";
         } else if (isAttack) {
-            sbRight = L"Click your territory (2+ armies), then click a glowing red neighbor to attack — or End Turn.";
+            sbRight = L"Drag from your territory to a red neighbor (or click source -> target) to attack, or End Turn.";
         } else if (phase == GamePhase::GameOver) {
             sbRight = L"Game Over! Choose Game -> New Game to play again.";
         }
@@ -500,13 +520,76 @@ struct AppState {
         gameOverAnnounced = false;
         customStatusHint.clear();
 
-        if (!engine.startNewGame(loadedWorldDef, opts.players, opts.useGoals)) {
+        if (!engine.startNewGame(loadedWorldDef, opts.players, opts.useGoals, std::nullopt, opts.claimCountriesManually)) {
             MessageBoxW(mainHwnd, L"Failed to start new game.", L"KsirK Error", MB_OK | MB_ICONERROR);
             return;
         }
         SendMessageW(logList, LB_RESETCONTENT, 0, 0);
-        appendLog(L"New game started (" + std::to_wstring(opts.players.size())
-            + L" players). Click your golden-ringed territories to deploy armies!");
+        if (opts.claimCountriesManually) {
+            appendLog(L"New game (" + std::to_wstring(opts.players.size())
+                + L" players): Draft mode! Click any unclaimed (?) territory to claim it.");
+        } else {
+            appendLog(L"New game (" + std::to_wstring(opts.players.size())
+                + L" players): Deploy your " + std::to_wstring(engine.players()[0].availableArmies)
+                + L" armies onto your golden-ringed territories!");
+        }
+        refreshUi();
+    }
+
+    void executeHumanAttack(int fromIdx, int toIdx)
+    {
+        const int attackerId = engine.currentPlayerId();
+        const bool autoAtk = (SendMessageW(autoAttackCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        const int diceSel = static_cast<int>(SendMessageW(diceCombo, CB_GETCURSEL, 0, 0));
+
+        do {
+            if (!engine.canAttack(fromIdx, toIdx)) {
+                break;
+            }
+            const auto fromArmies = engine.countries()[static_cast<std::size_t>(fromIdx)].armies;
+            const auto toArmies = engine.countries()[static_cast<std::size_t>(toIdx)].armies;
+            unsigned int atkDice = std::min(3u, fromArmies - 1);
+            if (diceSel == 1) atkDice = std::min(3u, fromArmies - 1);
+            else if (diceSel == 2) atkDice = std::min(2u, fromArmies - 1);
+            else if (diceSel == 3) atkDice = 1u;
+
+            const unsigned int defDice = AiController::chooseDefenseDice(toArmies);
+            auto outcome = engine.attack(fromIdx, toIdx, atkDice, defDice);
+            if (!outcome.valid) {
+                break;
+            }
+            triggerBattleArrow(outcome.fromCountryIndex, outcome.toCountryIndex);
+            logCombat(attackerId, outcome);
+        } while (autoAtk && engine.phase() == GamePhase::SelectAttack && engine.canAttack(fromIdx, toIdx));
+
+        if (engine.phase() == GamePhase::Invade) {
+            // Render conquest immediately before showing modal Invasion dialog
+            view.selectedCountry = toIdx;
+            refreshUi();
+
+            const std::uint32_t minM = engine.minInvasionArmies();
+            const std::uint32_t maxM = engine.maxInvasionArmies();
+            std::uint32_t chosen = maxM;
+            if (maxM > minM) {
+                chosen = showInvasionDialog(
+                    mainHwnd,
+                    hInstance,
+                    uiFont,
+                    boldFont,
+                    engine.world().countries[static_cast<std::size_t>(fromIdx)].name,
+                    engine.world().countries[static_cast<std::size_t>(toIdx)].name,
+                    engine.countries()[static_cast<std::size_t>(fromIdx)].armies,
+                    minM,
+                    maxM);
+            }
+            if (engine.invade(chosen)) {
+                appendLog(L"Invaded " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(toIdx)].name)
+                    + L" with " + std::to_wstring(chosen) + L" armies.");
+                view.selectedCountry = (engine.countries()[static_cast<std::size_t>(toIdx)].armies >= 2) ? toIdx : -1;
+            }
+        } else if (engine.countries()[static_cast<std::size_t>(fromIdx)].armies < 2) {
+            view.selectedCountry = -1;
+        }
         refreshUi();
     }
 
@@ -524,6 +607,25 @@ struct AppState {
             pendingShiftFrom = -1;
             pendingShiftTo = -1;
             refreshUi();
+            return;
+        }
+
+        if (phase == GamePhase::ClaimCountries) {
+            if (rightClick) return;
+            const auto& cSt = engine.countries()[static_cast<std::size_t>(countryIdx)];
+            if (cSt.ownerPlayerId >= 0) {
+                const auto& cName = engine.world().countries[static_cast<std::size_t>(countryIdx)].name;
+                const auto& oName = engine.players()[static_cast<std::size_t>(cSt.ownerPlayerId)].name;
+                customStatusHint = utf8ToWide(cName) + L" is already claimed by " + utf8ToWide(oName)
+                    + L" — click an unclaimed (?) territory!";
+                refreshUi();
+                return;
+            }
+            if (engine.claimCountry(pid, countryIdx)) {
+                appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(pid)].name)
+                    + L" claimed " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name));
+                refreshUi();
+            }
             return;
         }
 
@@ -576,37 +678,55 @@ struct AppState {
                 return;
             }
 
+            // 1. If a source is selected and user clicked a valid enemy neighbor -> attack!
             if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, countryIdx)) {
-                const auto fromArmies = engine.countries()[static_cast<std::size_t>(view.selectedCountry)].armies;
-                const auto toArmies = engine.countries()[static_cast<std::size_t>(countryIdx)].armies;
-                const int diceSel = static_cast<int>(SendMessageW(diceCombo, CB_GETCURSEL, 0, 0));
-                unsigned int atkDice = std::min(3u, fromArmies - 1);
-                if (diceSel == 1) atkDice = std::min(3u, fromArmies - 1);
-                else if (diceSel == 2) atkDice = std::min(2u, fromArmies - 1);
-                else if (diceSel == 3) atkDice = 1u;
-
-                const unsigned int defDice = AiController::chooseDefenseDice(toArmies);
-                const int attackerId = pid;
-                auto outcome = engine.attack(view.selectedCountry, countryIdx, atkDice, defDice);
-                if (outcome.valid) {
-                    triggerBattleArrow(outcome.fromCountryIndex, outcome.toCountryIndex);
-                    logCombat(attackerId, outcome);
-                    if (engine.countries()[static_cast<std::size_t>(view.selectedCountry)].armies < 2
-                        && engine.phase() != GamePhase::Invade) {
-                        view.selectedCountry = -1;
-                    }
-                    refreshUi();
-                }
+                executeHumanAttack(view.selectedCountry, countryIdx);
                 return;
             }
 
+            // 2. If user clicked their own territory -> select it (and highlight valid targets with dashed lines)
             if (engine.countries()[static_cast<std::size_t>(countryIdx)].ownerPlayerId == pid) {
                 view.selectedCountry = countryIdx;
+                if (engine.countries()[static_cast<std::size_t>(countryIdx)].armies < 2) {
+                    customStatusHint = L"Need at least 2 armies to attack from "
+                        + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name) + L".";
+                }
                 refreshUi();
-            } else {
-                view.selectedCountry = -1;
-                refreshUi();
+                return;
             }
+
+            // 3. Smart direct enemy click: if user clicked an enemy directly, check our adjacent attackers!
+            std::vector<int> candidates;
+            for (int nb : engine.world().countries[static_cast<std::size_t>(countryIdx)].neighbourIndices) {
+                if (engine.canAttack(nb, countryIdx)) {
+                    candidates.push_back(nb);
+                }
+            }
+            if (candidates.size() == 1) {
+                view.selectedCountry = candidates[0];
+                executeHumanAttack(candidates[0], countryIdx);
+                return;
+            } else if (candidates.size() > 1) {
+                int strongest = candidates[0];
+                for (int c : candidates) {
+                    if (engine.countries()[static_cast<std::size_t>(c)].armies
+                        > engine.countries()[static_cast<std::size_t>(strongest)].armies) {
+                        strongest = c;
+                    }
+                }
+                view.selectedCountry = strongest;
+                customStatusHint = L"Selected strongest neighbor ("
+                    + utf8ToWide(engine.world().countries[static_cast<std::size_t>(strongest)].name)
+                    + L") — click " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name)
+                    + L" again to attack (or drag from any neighbor)!";
+                refreshUi();
+                return;
+            }
+
+            customStatusHint = L"No adjacent territory with 2+ armies can reach "
+                + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name) + L".";
+            view.selectedCountry = -1;
+            refreshUi();
         }
     }
 
@@ -643,7 +763,11 @@ struct AppState {
             return;
         }
         auto step = ai.step(engine);
-        if (step.action == AiActionType::PlacedArmies) {
+        if (step.action == AiActionType::ClaimedCountry) {
+            appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name)
+                + L" [AI] claimed "
+                + utf8ToWide(engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name));
+        } else if (step.action == AiActionType::PlacedArmies) {
             appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name)
                 + L" [AI] reinforced "
                 + utf8ToWide(engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name)
@@ -739,10 +863,12 @@ struct AppState {
         MoveWindow(lblCountryInfo, sx, y, sw, dip(48), TRUE); y += dip(56);
 
         MoveWindow(lblDice, sx, y + dip(4), dip(96), dip(24), TRUE);
-        MoveWindow(diceCombo, sx + dip(102), y, sw - dip(102), dip(180), TRUE); y += dip(36);
+        MoveWindow(diceCombo, sx + dip(102), y, sw - dip(102), dip(180), TRUE); y += dip(34);
 
-        MoveWindow(fortifyCheck, sx, y, sw / 2, dip(26), TRUE);
-        MoveWindow(fastAiCheck, sx + sw / 2 + dip(6), y, sw / 2 - dip(6), dip(26), TRUE); y += dip(34);
+        const int thirdW = sw / 3;
+        MoveWindow(autoAttackCheck, sx, y, thirdW + dip(8), dip(26), TRUE);
+        MoveWindow(fortifyCheck, sx + thirdW + dip(10), y, thirdW + dip(6), dip(26), TRUE);
+        MoveWindow(fastAiCheck, sx + (thirdW + dip(8)) * 2, y, sw - (thirdW + dip(8)) * 2, dip(26), TRUE); y += dip(34);
 
         MoveWindow(lblMove, sx, y, sw, dip(22), TRUE); y += dip(24);
         const int confirmW = dip(118);
@@ -797,9 +923,19 @@ LRESULT CALLBACK mapCanvasProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         const float y = static_cast<float>(GET_Y_LPARAM(lParam));
         auto hit = app->renderer.hitTestClient(x, y);
         const int newHover = hit.value_or(-1);
+        bool needsRedraw = false;
+        if (app->view.isDragging) {
+            app->view.dragCursorX = x;
+            app->view.dragCursorY = y;
+            needsRedraw = true;
+        }
         if (newHover != app->view.hoveredCountry) {
             app->view.hoveredCountry = newHover;
             app->refreshUi();
+            return 0;
+        }
+        if (needsRedraw) {
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     }
@@ -807,21 +943,81 @@ LRESULT CALLBACK mapCanvasProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     case WM_MOUSELEAVE:
         if (app) {
             app->mouseTracking = false;
-            if (app->view.hoveredCountry != -1) {
+            if (!app->view.isDragging && app->view.hoveredCountry != -1) {
                 app->view.hoveredCountry = -1;
                 app->refreshUi();
             }
         }
         return 0;
 
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
+        if (!app) return 0;
+        SetFocus(app->mainHwnd);
+        const float x = static_cast<float>(GET_X_LPARAM(lParam));
+        const float y = static_cast<float>(GET_Y_LPARAM(lParam));
+        auto hit = app->renderer.hitTestClient(x, y);
+        const int idx = hit.value_or(-1);
+
+        // Start drag-to-attack / drag-to-fortify when pressing down on your own territory with 2+ armies
+        if (app->isCurrentPlayerHuman()
+            && app->engine.phase() == GamePhase::SelectAttack
+            && idx >= 0
+            && app->engine.countries()[static_cast<std::size_t>(idx)].ownerPlayerId == app->engine.currentPlayerId()
+            && app->engine.countries()[static_cast<std::size_t>(idx)].armies >= 2) {
+            app->view.isDragging = true;
+            app->view.dragFromCountry = idx;
+            app->view.dragCursorX = x;
+            app->view.dragCursorY = y;
+            app->view.selectedCountry = idx;
+            SetCapture(hwnd);
+            app->refreshUi();
+            return 0;
+        }
+
+        app->handleMapClick(idx, false);
+        return 0;
+    }
+
+    case WM_LBUTTONUP: {
+        if (!app) return 0;
+        if (app->view.isDragging) {
+            const int fromIdx = app->view.dragFromCountry;
+            app->view.isDragging = false;
+            app->view.dragFromCountry = -1;
+            ReleaseCapture();
+
+            const float x = static_cast<float>(GET_X_LPARAM(lParam));
+            const float y = static_cast<float>(GET_Y_LPARAM(lParam));
+            auto hit = app->renderer.hitTestClient(x, y);
+            const int toIdx = hit.value_or(-1);
+
+            if (toIdx >= 0 && toIdx != fromIdx) {
+                if (app->view.showShiftTargets && app->engine.canShift(fromIdx, toIdx)) {
+                    app->view.selectedCountry = fromIdx;
+                    app->pendingShiftFrom = fromIdx;
+                    app->pendingShiftTo = toIdx;
+                    app->refreshUi();
+                    return 0;
+                }
+                if (!app->view.showShiftTargets && app->engine.canAttack(fromIdx, toIdx)) {
+                    app->view.selectedCountry = fromIdx;
+                    app->executeHumanAttack(fromIdx, toIdx);
+                    return 0;
+                }
+            }
+            app->refreshUi();
+            return 0;
+        }
+        return 0;
+    }
+
     case WM_RBUTTONDOWN: {
         if (!app) return 0;
         SetFocus(app->mainHwnd);
         const float x = static_cast<float>(GET_X_LPARAM(lParam));
         const float y = static_cast<float>(GET_Y_LPARAM(lParam));
         auto hit = app->renderer.hitTestClient(x, y);
-        app->handleMapClick(hit.value_or(-1), msg == WM_RBUTTONDOWN);
+        app->handleMapClick(hit.value_or(-1), true);
         return 0;
     }
     }
@@ -892,6 +1088,9 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         SendMessageW(app->diceCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1 Die"));
         SendMessageW(app->diceCombo, CB_SETCURSEL, 0, 0);
 
+        app->autoAttackCheck = CreateWindowExW(0, L"BUTTON", L"Auto-Attack",
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
+            0, 0, 110, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AUTOATK_CHECK)), app->hInstance, nullptr);
         app->fortifyCheck = CreateWindowExW(0, L"BUTTON", L"Fortify Mode",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             0, 0, 120, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FORTIFY_CHECK)), app->hInstance, nullptr);
@@ -1027,7 +1226,14 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         case IDC_AUTOPLACE_BTN:
         case IDM_TURN_AUTOPLACE:
-            if (app->isCurrentPlayerHuman()
+            if (app->isCurrentPlayerHuman() && app->engine.phase() == GamePhase::ClaimCountries) {
+                auto step = app->ai.step(app->engine);
+                if (step.action == AiActionType::ClaimedCountry) {
+                    app->appendLog(L"Auto-claimed "
+                        + utf8ToWide(app->engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name));
+                }
+                app->refreshUi();
+            } else if (app->isCurrentPlayerHuman()
                 && (app->engine.phase() == GamePhase::InitialDistribution
                     || app->engine.phase() == GamePhase::DistributeArmies)) {
                 const int pid = app->engine.currentPlayerId();
@@ -1200,6 +1406,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
 
     NewGameOptions defaultOpts;
     defaultOpts.useGoals = true;
+    defaultOpts.claimCountriesManually = true;
     defaultOpts.players = {
         {"Commander (You)", "France", false},
         {"Napoleon", "United Kingdom", true},

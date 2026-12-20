@@ -216,7 +216,7 @@ LoadGameResult deserializeGame(const std::string& data)
 
     auto& snap = res.snapshot;
     const int phaseInt = parseInt(getField(sections, "meta", "phase"), 0);
-    if (phaseInt < static_cast<int>(GamePhase::Setup) || phaseInt > static_cast<int>(GamePhase::GameOver)) {
+    if (phaseInt < static_cast<int>(GamePhase::Setup) || phaseInt > static_cast<int>(GamePhase::ClaimCountries)) {
         res.error = "Invalid phase value in save file";
         return res;
     }

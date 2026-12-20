@@ -48,6 +48,7 @@ MapRenderer::~MapRenderer()
     safeRelease(m_badgeFont);
     safeRelease(m_labelFont);
     safeRelease(m_dwriteFactory);
+    safeRelease(m_dashedStroke);
     safeRelease(m_d2dFactory);
 }
 
@@ -93,6 +94,13 @@ bool MapRenderer::initialize(HWND hwnd)
     if (FAILED(hr) || !m_d2dFactory) {
         return false;
     }
+
+    const float dashes[] = {4.0f, 3.0f};
+    m_d2dFactory->CreateStrokeStyle(
+        D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+            D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f),
+        dashes, 2, &m_dashedStroke);
 
     hr = DWriteCreateFactory(
         DWRITE_FACTORY_TYPE_SHARED,
@@ -429,31 +437,39 @@ void MapRenderer::rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, co
     const std::size_t countryCount = countries.size();
     const int curPid = engine.currentPlayerId();
     const auto phase = engine.phase();
+    const bool isHumanClaim = (phase == ksirk::core::GamePhase::ClaimCountries)
+        && curPid >= 0
+        && static_cast<std::size_t>(curPid) < engine.players().size()
+        && !engine.players()[static_cast<std::size_t>(curPid)].isAI;
     const bool isHumanPlacement = (phase == ksirk::core::GamePhase::InitialDistribution
         || phase == ksirk::core::GamePhase::DistributeArmies)
         && curPid >= 0
         && static_cast<std::size_t>(curPid) < engine.players().size()
         && !engine.players()[static_cast<std::size_t>(curPid)].isAI;
+    const int activeSource = view.isDragging ? view.dragFromCountry : view.selectedCountry;
 
     std::vector<std::array<std::uint8_t, 4>> palette(256, {0, 0, 0, 0});
 
     for (std::size_t i = 0; i < countryCount && i < 255; ++i) {
         const int idx = static_cast<int>(i);
-        PlayerColor base = getPlayerColor(countries[i].ownerPlayerId);
-        std::uint8_t alpha = 64;
+        const int ownerId = countries[i].ownerPlayerId;
+        PlayerColor base = (ownerId >= 0) ? getPlayerColor(ownerId) : PlayerColor{215, 225, 235};
+        std::uint8_t alpha = (ownerId >= 0) ? 68 : 40;
 
-        if (isHumanPlacement && countries[i].ownerPlayerId == curPid) {
-            // Clearly illuminate all territories the human player can deploy armies onto
+        if (isHumanClaim && ownerId < 0) {
+            base = (idx == view.hoveredCountry) ? PlayerColor{80, 230, 120} : PlayerColor{235, 240, 245};
+            alpha = (idx == view.hoveredCountry) ? 160 : 52;
+        } else if (isHumanPlacement && ownerId == curPid) {
             alpha = (idx == view.hoveredCountry) ? 165 : 122;
-        } else if (idx == view.selectedCountry) {
+        } else if (idx == activeSource) {
             base = {255, 224, 64};
             alpha = 155;
-        } else if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, idx)) {
+        } else if (activeSource >= 0 && engine.canAttack(activeSource, idx)) {
             base = {255, 64, 64};
-            alpha = (idx == view.hoveredCountry) ? 180 : 138;
-        } else if (view.selectedCountry >= 0 && view.showShiftTargets && engine.canShift(view.selectedCountry, idx)) {
+            alpha = (idx == view.hoveredCountry) ? 190 : 142;
+        } else if (activeSource >= 0 && view.showShiftTargets && engine.canShift(activeSource, idx)) {
             base = {48, 220, 255};
-            alpha = (idx == view.hoveredCountry) ? 180 : 138;
+            alpha = (idx == view.hoveredCountry) ? 190 : 142;
         } else if (idx == view.hoveredCountry) {
             alpha = 128;
         }
@@ -535,6 +551,68 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
     const auto& countries = engine.countries();
     const auto& players = engine.players();
 
+    const int activeSource = view.isDragging ? view.dragFromCountry : view.selectedCountry;
+
+    // Draw dashed border connection lines from active source to all valid attack / fortify targets
+    if (activeSource >= 0 && static_cast<std::size_t>(activeSource) < world.countries.size()) {
+        const auto pSrc = mapToScreen(
+            world.countries[static_cast<std::size_t>(activeSource)].centralPoint.x,
+            world.countries[static_cast<std::size_t>(activeSource)].centralPoint.y);
+        for (int nbIdx : world.countries[static_cast<std::size_t>(activeSource)].neighbourIndices) {
+            const bool canAtk = !view.showShiftTargets && engine.canAttack(activeSource, nbIdx);
+            const bool canSft = view.showShiftTargets && engine.canShift(activeSource, nbIdx);
+            if (!canAtk && !canSft) {
+                continue;
+            }
+            const auto pDst = mapToScreen(
+                world.countries[static_cast<std::size_t>(nbIdx)].centralPoint.x,
+                world.countries[static_cast<std::size_t>(nbIdx)].centralPoint.y);
+            if (canAtk) {
+                m_brush->SetColor(D2D1::ColorF(1.0f, 0.25f, 0.25f, 0.85f));
+            } else {
+                m_brush->SetColor(D2D1::ColorF(0.20f, 0.92f, 1.0f, 0.85f));
+            }
+            m_renderTarget->DrawLine(pSrc, pDst, m_brush, 2.8f * m_dpiScale, m_dashedStroke);
+        }
+    }
+
+    // Draw live drag-to-attack / drag-to-fortify arrow while mouse button is held
+    if (view.isDragging && view.dragFromCountry >= 0
+        && static_cast<std::size_t>(view.dragFromCountry) < world.countries.size()) {
+        const auto p1 = mapToScreen(
+            world.countries[static_cast<std::size_t>(view.dragFromCountry)].centralPoint.x,
+            world.countries[static_cast<std::size_t>(view.dragFromCountry)].centralPoint.y);
+        const auto p2 = D2D1::Point2F(view.dragCursorX, view.dragCursorY);
+
+        const bool validAttackHover = (view.hoveredCountry >= 0 && !view.showShiftTargets
+            && engine.canAttack(view.dragFromCountry, view.hoveredCountry));
+        const bool validShiftHover = (view.hoveredCountry >= 0 && view.showShiftTargets
+            && engine.canShift(view.dragFromCountry, view.hoveredCountry));
+
+        if (validAttackHover) {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 0.20f, 0.20f, 0.96f));
+        } else if (validShiftHover) {
+            m_brush->SetColor(D2D1::ColorF(0.20f, 0.95f, 1.0f, 0.96f));
+        } else {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 0.88f, 0.25f, 0.85f));
+        }
+
+        m_renderTarget->DrawLine(p1, p2, m_brush, 4.0f * m_dpiScale);
+        const float dx = p2.x - p1.x;
+        const float dy = p2.y - p1.y;
+        const float len = std::hypot(dx, dy);
+        if (len > 14.0f) {
+            const float ux = dx / len;
+            const float uy = dy / len;
+            const float headLen = 14.0f * m_dpiScale;
+            const float headW = 7.0f * m_dpiScale;
+            const D2D1_POINT_2F left = D2D1::Point2F(p2.x - ux * headLen - uy * headW, p2.y - uy * headLen + ux * headW);
+            const D2D1_POINT_2F right = D2D1::Point2F(p2.x - ux * headLen + uy * headW, p2.y - uy * headLen - ux * headW);
+            m_renderTarget->DrawLine(p2, left, m_brush, 3.5f * m_dpiScale);
+            m_renderTarget->DrawLine(p2, right, m_brush, 3.5f * m_dpiScale);
+        }
+    }
+
     // Draw battle arrow if an attack just happened
     if (view.battleFromCountry >= 0 && view.battleToCountry >= 0
         && static_cast<std::size_t>(view.battleFromCountry) < world.countries.size()
@@ -597,16 +675,23 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
         m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.50f));
         m_renderTarget->FillEllipse(shadowEllipse, m_brush);
 
-        m_brush->SetColor(toColorF(getPlayerColor(cSt.ownerPlayerId), 0.96f));
+        if (cSt.ownerPlayerId < 0) {
+            // Unclaimed territory during ClaimCountries draft
+            m_brush->SetColor(idx == view.hoveredCountry
+                ? D2D1::ColorF(0.22f, 0.78f, 0.38f, 0.96f)
+                : D2D1::ColorF(0.28f, 0.34f, 0.42f, 0.88f));
+        } else {
+            m_brush->SetColor(toColorF(getPlayerColor(cSt.ownerPlayerId), 0.96f));
+        }
         m_renderTarget->FillEllipse(badgeEllipse, m_brush);
 
-        if (idx == view.selectedCountry || (isHumanPlacement && cSt.ownerPlayerId == curPid)) {
+        if (idx == activeSource || (isHumanPlacement && cSt.ownerPlayerId == curPid)) {
             m_brush->SetColor(D2D1::ColorF(1.0f, 0.92f, 0.25f, 1.0f));
             m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.8f * m_dpiScale);
-        } else if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, idx)) {
+        } else if (activeSource >= 0 && engine.canAttack(activeSource, idx)) {
             m_brush->SetColor(D2D1::ColorF(1.0f, 0.25f, 0.25f, 1.0f));
             m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f * m_dpiScale);
-        } else if (view.selectedCountry >= 0 && view.showShiftTargets && engine.canShift(view.selectedCountry, idx)) {
+        } else if (activeSource >= 0 && view.showShiftTargets && engine.canShift(activeSource, idx)) {
             m_brush->SetColor(D2D1::ColorF(0.2f, 0.95f, 1.0f, 1.0f));
             m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f * m_dpiScale);
         } else {
@@ -615,7 +700,7 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
         }
 
         if (m_badgeFont) {
-            const std::wstring countStr = std::to_wstring(cSt.armies);
+            const std::wstring countStr = (cSt.ownerPlayerId < 0) ? L"?" : std::to_wstring(cSt.armies);
             const D2D1_RECT_F textRect = D2D1::RectF(
                 center.x - baseR, center.y - baseR,
                 center.x + baseR, center.y + baseR);

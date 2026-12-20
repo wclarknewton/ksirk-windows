@@ -204,9 +204,10 @@ void testCApiOnRealWorld()
     CHECK(ksirk_engine_get_current_player(h) == 0);
 
     // Distribute all initial armies for both players via C API
+    // On 41-country Earth-like with 2 players: floor(41 * 2.5 / 2) = 51 total -> 30 or 31 to place
     for (int p = 0; p < 2; ++p) {
         int32_t avail = ksirk_engine_get_player_available_armies(h, p);
-        CHECK(avail >= 3);
+        CHECK(avail == 30 || avail == 31);
         int32_t targetCountry = -1;
         for (int32_t i = 0; i < 41; ++i) {
             KsirkCountryInfo info{};
@@ -446,6 +447,39 @@ void testSaveLoadRoundTrip()
     std::filesystem::remove(tempSavePath, ec);
 }
 
+void testClaimCountriesDraftMode()
+{
+    auto worldRes = loadWorldDefinition(KSIRK_DEFAULT_WORLD_DESKTOP);
+    CHECK(worldRes.ok);
+    if (!worldRes.ok) return;
+
+    GameEngine engine;
+    std::vector<PlayerConfig> players = {
+        {"Alice", "France", false},
+        {"Bot1", "United Kingdom", true},
+        {"Bot2", "United States", true},
+        {"Bot3", "Belgium", true},
+    };
+    CHECK(engine.startNewGame(worldRes.world, players, true, 2027, /*claimCountriesManually=*/true));
+    CHECK(engine.phase() == GamePhase::ClaimCountries);
+    CHECK(engine.countUnclaimedCountries() == 41);
+    // 4 players on 41 countries: floor(41 * 2.5 / 4) = 25 total armies each
+    CHECK(engine.players()[0].availableArmies == 25);
+
+    AiController ai;
+    int claimSteps = 0;
+    while (engine.phase() == GamePhase::ClaimCountries && claimSteps < 100) {
+        auto step = ai.step(engine);
+        CHECK(step.action == AiActionType::ClaimedCountry);
+        ++claimSteps;
+    }
+    CHECK(claimSteps == 41);
+    CHECK(engine.countUnclaimedCountries() == 0);
+    CHECK(engine.phase() == GamePhase::InitialDistribution);
+    // After claiming 11 (or 10) countries, player 0 has 25 - 11 = 14 armies left to place!
+    CHECK(engine.players()[0].availableArmies == 14);
+}
+
 } // namespace
 
 int main()
@@ -457,6 +491,7 @@ int main()
     testCApiOnRealWorld();
     testAiVsAiFullGameSimulation();
     testSaveLoadRoundTrip();
+    testClaimCountriesDraftMode();
 
     if (g_failures == 0) {
         std::cout << "ALL ksirk_core TESTS PASSED!\n";

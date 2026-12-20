@@ -52,6 +52,59 @@ int AiController::continentOfCountry(const WorldDefinition& world, int countryIn
     return -1;
 }
 
+int AiController::chooseClaimCountry(
+    const GameEngine& engine,
+    int playerId,
+    int targetContinent) const
+{
+    const auto& world = engine.world();
+    int bestCountry = -1;
+    double bestScore = -std::numeric_limits<double>::infinity();
+
+    for (const auto& st : engine.countries()) {
+        if (st.ownerPlayerId >= 0) {
+            continue;
+        }
+        const int cIdx = st.countryIndex;
+        const int contIdx = continentOfCountry(world, cIdx);
+        double score = 0.0;
+
+        if (contIdx >= 0) {
+            const auto& cont = world.continents[static_cast<std::size_t>(contIdx)];
+            int myCount = 0;
+            int enemyCount = 0;
+            for (int member : cont.countryIndices) {
+                const int owner = engine.countries()[static_cast<std::size_t>(member)].ownerPlayerId;
+                if (owner == playerId) ++myCount;
+                else if (owner >= 0) ++enemyCount;
+            }
+            // Prefer uncontested or small high-value continents
+            if (enemyCount == 0) {
+                score += 20.0 + static_cast<double>(myCount) * 8.0
+                    + (static_cast<double>(std::max(1, cont.bonus)) / static_cast<double>(std::max<std::size_t>(1, cont.countryIndices.size()))) * 12.0;
+            } else {
+                score += static_cast<double>(myCount) * 4.0 - static_cast<double>(enemyCount) * 1.5;
+            }
+            if (contIdx == targetContinent) {
+                score += 10.0;
+            }
+        }
+
+        // Prefer clustering next to own already-claimed territories
+        for (int nb : world.countries[static_cast<std::size_t>(cIdx)].neighbourIndices) {
+            if (engine.countries()[static_cast<std::size_t>(nb)].ownerPlayerId == playerId) {
+                score += 5.0;
+            }
+        }
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestCountry = cIdx;
+        }
+    }
+    return bestCountry;
+}
+
 int AiController::chooseTargetContinent(const GameEngine& engine, int playerId) const
 {
     const auto& world = engine.world();
@@ -321,6 +374,16 @@ AiStepResult AiController::step(GameEngine& engine)
     const int targetCont = chooseTargetContinent(engine, playerId);
 
     switch (engine.phase()) {
+    case GamePhase::ClaimCountries: {
+        const int targetCountry = chooseClaimCountry(engine, playerId, targetCont);
+        if (targetCountry >= 0 && engine.claimCountry(playerId, targetCountry)) {
+            result.action = AiActionType::ClaimedCountry;
+            result.toCountryIndex = targetCountry;
+            result.armyCount = 1;
+        }
+        return result;
+    }
+
     case GamePhase::InitialDistribution:
     case GamePhase::DistributeArmies: {
         const std::uint32_t avail = engine.players()[static_cast<std::size_t>(playerId)].availableArmies;

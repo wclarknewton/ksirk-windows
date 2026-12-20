@@ -13,6 +13,7 @@ enum class AiActionType {
     Invaded = 3,
     Shifted = 4,
     EndedTurn = 5,
+    ClaimedCountry = 6,
 };
 
 struct AiStepResult {
@@ -41,6 +42,7 @@ public:
     int playTurn(GameEngine& engine, int maxSteps = 200);
 
 private:
+    int chooseClaimCountry(const GameEngine& engine, int playerId, int targetContinent) const;
     int chooseTargetContinent(const GameEngine& engine, int playerId) const;
     int choosePlacementCountry(const GameEngine& engine, int playerId, int targetContinent) const;
     bool chooseBestAttack(const GameEngine& engine, int playerId, int targetContinent, int& outFrom, int& outTo) const;

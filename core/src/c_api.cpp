@@ -235,6 +235,17 @@ const char* ksirk_engine_get_country_name(
     return handle->engine.world().countries[static_cast<std::size_t>(country_index)].name.c_str();
 }
 
+int32_t ksirk_engine_claim_country(
+    KsirkEngineHandle* handle,
+    int32_t player_id,
+    int32_t country_index)
+{
+    if (!handle) {
+        return 0;
+    }
+    return handle->engine.claimCountry(player_id, country_index) ? 1 : 0;
+}
+
 int32_t ksirk_engine_place_armies(
     KsirkEngineHandle* handle,
     int32_t player_id,

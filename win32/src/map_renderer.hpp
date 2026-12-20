@@ -47,6 +47,10 @@ struct RenderViewState {
     int battleFromCountry = -1;
     int battleToCountry = -1;
     bool showShiftTargets = false;
+    bool isDragging = false;
+    int dragFromCountry = -1;
+    float dragCursorX = 0.0f;
+    float dragCursorY = 0.0f;
 };
 
 class MapRenderer {
@@ -88,6 +92,7 @@ private:
     HWND m_hwnd = nullptr;
     float m_dpiScale = 1.0f;
     ID2D1Factory* m_d2dFactory = nullptr;
+    ID2D1StrokeStyle* m_dashedStroke = nullptr;
     IDWriteFactory* m_dwriteFactory = nullptr;
     IDWriteTextFormat* m_badgeFont = nullptr;
     IDWriteTextFormat* m_labelFont = nullptr;
