@@ -1,0 +1,523 @@
+#include "map_renderer.hpp"
+
+#include <wincodec.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace ksirk::win32 {
+
+namespace {
+
+template <typename T>
+void safeRelease(T*& ptr)
+{
+    if (ptr) {
+        ptr->Release();
+        ptr = nullptr;
+    }
+}
+
+D2D1_COLOR_F toColorF(PlayerColor c, float alpha = 1.0f)
+{
+    return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, alpha);
+}
+
+std::wstring utf8ToWide(const std::string& utf8)
+{
+    if (utf8.empty()) {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (needed <= 1) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(needed - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), needed);
+    return out;
+}
+
+} // namespace
+
+MapRenderer::MapRenderer() = default;
+
+MapRenderer::~MapRenderer()
+{
+    discardDeviceResources();
+    safeRelease(m_badgeFont);
+    safeRelease(m_labelFont);
+    safeRelease(m_dwriteFactory);
+    safeRelease(m_d2dFactory);
+}
+
+bool MapRenderer::initialize(HWND hwnd)
+{
+    m_hwnd = hwnd;
+
+    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_d2dFactory);
+    if (FAILED(hr) || !m_d2dFactory) {
+        return false;
+    }
+
+    hr = DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED,
+        __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(&m_dwriteFactory));
+    if (FAILED(hr) || !m_dwriteFactory) {
+        return false;
+    }
+
+    hr = m_dwriteFactory->CreateTextFormat(
+        L"Segoe UI",
+        nullptr,
+        DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        13.0f,
+        L"en-us",
+        &m_badgeFont);
+    if (SUCCEEDED(hr) && m_badgeFont) {
+        m_badgeFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_badgeFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+
+    hr = m_dwriteFactory->CreateTextFormat(
+        L"Segoe UI",
+        nullptr,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        10.5f,
+        L"en-us",
+        &m_labelFont);
+    if (SUCCEEDED(hr) && m_labelFont) {
+        m_labelFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_labelFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
+
+    return ensureDeviceResources();
+}
+
+bool MapRenderer::ensureDeviceResources()
+{
+    if (m_renderTarget) {
+        return true;
+    }
+    if (!m_hwnd || !m_d2dFactory) {
+        return false;
+    }
+
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    const D2D1_SIZE_U size = D2D1::SizeU(
+        static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left)),
+        static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top)));
+
+    HRESULT hr = m_d2dFactory->CreateHwndRenderTarget(
+        D2D1::RenderTargetProperties(),
+        D2D1::HwndRenderTargetProperties(m_hwnd, size),
+        &m_renderTarget);
+    if (FAILED(hr) || !m_renderTarget) {
+        return false;
+    }
+
+    hr = m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &m_brush);
+    if (FAILED(hr)) {
+        discardDeviceResources();
+        return false;
+    }
+
+    if (!m_mapImagePath.empty()) {
+        loadMapBitmapFromFile(m_mapImagePath);
+    }
+    m_overlayDirty = true;
+    return true;
+}
+
+void MapRenderer::discardDeviceResources()
+{
+    safeRelease(m_overlayBitmap);
+    safeRelease(m_mapBitmap);
+    safeRelease(m_brush);
+    safeRelease(m_renderTarget);
+}
+
+void MapRenderer::resize(UINT width, UINT height)
+{
+    if (m_renderTarget && width > 0 && height > 0) {
+        m_renderTarget->Resize(D2D1::SizeU(width, height));
+    }
+}
+
+bool MapRenderer::loadMapBitmapFromFile(const std::filesystem::path& imagePath)
+{
+    if (!m_renderTarget) {
+        return false;
+    }
+    safeRelease(m_mapBitmap);
+
+    IWICImagingFactory* wic = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* converter = nullptr;
+
+    auto cleanup = [&]() {
+        safeRelease(converter);
+        safeRelease(frame);
+        safeRelease(decoder);
+        safeRelease(wic);
+    };
+
+    HRESULT hr = CoCreateInstance(
+        CLSID_WICImagingFactory,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&wic));
+    if (FAILED(hr) || !wic) {
+        cleanup();
+        return false;
+    }
+
+    const std::wstring wpath = imagePath.wstring();
+    hr = wic->CreateDecoderFromFilename(
+        wpath.c_str(),
+        nullptr,
+        GENERIC_READ,
+        WICDecodeMetadataCacheOnLoad,
+        &decoder);
+    if (FAILED(hr) || !decoder) {
+        cleanup();
+        return false;
+    }
+
+    hr = decoder->GetFrame(0, &frame);
+    if (FAILED(hr) || !frame) {
+        cleanup();
+        return false;
+    }
+
+    hr = wic->CreateFormatConverter(&converter);
+    if (FAILED(hr) || !converter) {
+        cleanup();
+        return false;
+    }
+
+    hr = converter->Initialize(
+        frame,
+        GUID_WICPixelFormat32bppPBGRA,
+        WICBitmapDitherTypeNone,
+        nullptr,
+        0.0,
+        WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        cleanup();
+        return false;
+    }
+
+    hr = m_renderTarget->CreateBitmapFromWicBitmap(converter, nullptr, &m_mapBitmap);
+    cleanup();
+    return SUCCEEDED(hr) && m_mapBitmap != nullptr;
+}
+
+bool MapRenderer::loadSkinBitmaps(
+    const std::filesystem::path& mapImagePath,
+    const std::filesystem::path& mapMaskPath,
+    int countryCount)
+{
+    m_mapImagePath = mapImagePath;
+
+    auto maskRes = m_mapMask.loadFromFile(mapMaskPath, countryCount);
+    if (!maskRes.ok) {
+        return false;
+    }
+
+    m_maskWidth = m_mapMask.width();
+    m_maskHeight = m_mapMask.height();
+    m_maskCache.resize(static_cast<std::size_t>(m_maskWidth) * static_cast<std::size_t>(m_maskHeight));
+    for (int y = 0; y < m_maskHeight; ++y) {
+        for (int x = 0; x < m_maskWidth; ++x) {
+            auto idx = m_mapMask.countryAt(static_cast<double>(x), static_cast<double>(y), 1.0);
+            m_maskCache[static_cast<std::size_t>(y) * static_cast<std::size_t>(m_maskWidth) + static_cast<std::size_t>(x)] =
+                idx.has_value() ? static_cast<std::uint8_t>(*idx) : 255u;
+        }
+    }
+    m_overlayRgba.resize(static_cast<std::size_t>(m_maskWidth) * static_cast<std::size_t>(m_maskHeight) * 4u);
+    m_overlayDirty = true;
+
+    if (!ensureDeviceResources()) {
+        return false;
+    }
+    return loadMapBitmapFromFile(mapImagePath);
+}
+
+D2D1_RECT_F MapRenderer::computeMapDestRect() const
+{
+    if (!m_renderTarget) {
+        return D2D1::RectF(0, 0, 1, 1);
+    }
+    const D2D1_SIZE_F rtSize = m_renderTarget->GetSize();
+    const float mapW = m_mapBitmap ? m_mapBitmap->GetSize().width : static_cast<float>(std::max(1, m_maskWidth));
+    const float mapH = m_mapBitmap ? m_mapBitmap->GetSize().height : static_cast<float>(std::max(1, m_maskHeight));
+
+    const float scaleX = rtSize.width / mapW;
+    const float scaleY = rtSize.height / mapH;
+    const float scale = std::min(scaleX, scaleY);
+
+    const float drawW = mapW * scale;
+    const float drawH = mapH * scale;
+    const float offsetX = (rtSize.width - drawW) * 0.5f;
+    const float offsetY = (rtSize.height - drawH) * 0.5f;
+
+    return D2D1::RectF(offsetX, offsetY, offsetX + drawW, offsetY + drawH);
+}
+
+std::optional<D2D1_POINT_2F> MapRenderer::clientToMap(float clientX, float clientY) const
+{
+    if (!m_renderTarget || m_maskWidth <= 0 || m_maskHeight <= 0) {
+        return std::nullopt;
+    }
+    // Convert physical client pixels to Direct2D DIPs
+    FLOAT dpiX = 96.0f;
+    FLOAT dpiY = 96.0f;
+    m_renderTarget->GetDpi(&dpiX, &dpiY);
+    const float dipX = clientX * 96.0f / dpiX;
+    const float dipY = clientY * 96.0f / dpiY;
+
+    const D2D1_RECT_F dst = computeMapDestRect();
+    const float drawW = dst.right - dst.left;
+    const float drawH = dst.bottom - dst.top;
+    if (drawW <= 0.0f || drawH <= 0.0f) {
+        return std::nullopt;
+    }
+    if (dipX < dst.left || dipX >= dst.right || dipY < dst.top || dipY >= dst.bottom) {
+        return std::nullopt;
+    }
+
+    const float mx = (dipX - dst.left) * static_cast<float>(m_maskWidth) / drawW;
+    const float my = (dipY - dst.top) * static_cast<float>(m_maskHeight) / drawH;
+    return D2D1::Point2F(mx, my);
+}
+
+std::optional<int> MapRenderer::hitTestClient(float clientX, float clientY) const
+{
+    auto mapPt = clientToMap(clientX, clientY);
+    if (!mapPt.has_value()) {
+        return std::nullopt;
+    }
+    return m_mapMask.countryAt(mapPt->x, mapPt->y, 1.0);
+}
+
+void MapRenderer::rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, const RenderViewState& view)
+{
+    if (!m_renderTarget || m_maskWidth <= 0 || m_maskHeight <= 0 || m_maskCache.empty()) {
+        return;
+    }
+
+    const auto& countries = engine.countries();
+    const std::size_t countryCount = countries.size();
+
+    // Precompute premultiplied BGRA color per country index (0..countryCount-1)
+    std::vector<std::array<std::uint8_t, 4>> palette(256, {0, 0, 0, 0});
+
+    for (std::size_t i = 0; i < countryCount && i < 255; ++i) {
+        const int idx = static_cast<int>(i);
+        PlayerColor base = getPlayerColor(countries[i].ownerPlayerId);
+        std::uint8_t alpha = 72; // Subtle territory ownership tint
+
+        if (idx == view.selectedCountry) {
+            // Bright golden highlight for selected source territory
+            base = {255, 224, 64};
+            alpha = 155;
+        } else if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, idx)) {
+            // Vivid red highlight for valid attack targets
+            base = {255, 64, 64};
+            alpha = (idx == view.hoveredCountry) ? 175 : 135;
+        } else if (view.selectedCountry >= 0 && view.showShiftTargets && engine.canShift(view.selectedCountry, idx)) {
+            // Vivid cyan highlight for valid fortification targets
+            base = {48, 220, 255};
+            alpha = (idx == view.hoveredCountry) ? 175 : 135;
+        } else if (idx == view.hoveredCountry) {
+            alpha = 128;
+        }
+
+        // Premultiply for D2D1_ALPHA_MODE_PREMULTIPLIED BGRA
+        const auto premul = [alpha](std::uint8_t ch) -> std::uint8_t {
+            return static_cast<std::uint8_t>((static_cast<unsigned int>(ch) * alpha + 127u) / 255u);
+        };
+        palette[i] = {premul(base.b), premul(base.g), premul(base.r), alpha};
+    }
+
+    const std::size_t totalPixels = static_cast<std::size_t>(m_maskWidth) * static_cast<std::size_t>(m_maskHeight);
+    std::uint8_t* dst = m_overlayRgba.data();
+    for (std::size_t p = 0; p < totalPixels; ++p) {
+        const auto& c = palette[m_maskCache[p]];
+        dst[p * 4 + 0] = c[0];
+        dst[p * 4 + 1] = c[1];
+        dst[p * 4 + 2] = c[2];
+        dst[p * 4 + 3] = c[3];
+    }
+
+    const D2D1_SIZE_U size = D2D1::SizeU(
+        static_cast<UINT32>(m_maskWidth),
+        static_cast<UINT32>(m_maskHeight));
+
+    if (!m_overlayBitmap) {
+        const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        m_renderTarget->CreateBitmap(size, m_overlayRgba.data(), static_cast<UINT32>(m_maskWidth * 4), props, &m_overlayBitmap);
+    } else {
+        const D2D1_RECT_U rect = D2D1::RectU(0, 0, static_cast<UINT32>(m_maskWidth), static_cast<UINT32>(m_maskHeight));
+        m_overlayBitmap->CopyFromMemory(&rect, m_overlayRgba.data(), static_cast<UINT32>(m_maskWidth * 4));
+    }
+
+    m_overlayDirty = false;
+    m_lastHovered = view.hoveredCountry;
+    m_lastSelected = view.selectedCountry;
+    m_lastShowShift = view.showShiftTargets;
+}
+
+void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderViewState& view)
+{
+    if (!ensureDeviceResources()) {
+        return;
+    }
+
+    if (m_overlayDirty
+        || view.hoveredCountry != m_lastHovered
+        || view.selectedCountry != m_lastSelected
+        || view.showShiftTargets != m_lastShowShift) {
+        rebuildOverlayBitmap(engine, view);
+    }
+
+    m_renderTarget->BeginDraw();
+    m_renderTarget->Clear(D2D1::ColorF(0.11f, 0.14f, 0.19f));
+
+    const D2D1_RECT_F dst = computeMapDestRect();
+    const float drawW = dst.right - dst.left;
+    const float drawH = dst.bottom - dst.top;
+    const float mapW = static_cast<float>(std::max(1, m_maskWidth));
+    const float mapH = static_cast<float>(std::max(1, m_maskHeight));
+    const float scaleX = drawW / mapW;
+    const float scaleY = drawH / mapH;
+
+    auto mapToScreen = [&](double mx, double my) -> D2D1_POINT_2F {
+        return D2D1::Point2F(
+            dst.left + static_cast<float>(mx) * scaleX,
+            dst.top + static_cast<float>(my) * scaleY);
+    };
+
+    if (m_mapBitmap) {
+        m_renderTarget->DrawBitmap(m_mapBitmap, dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    if (m_overlayBitmap) {
+        m_renderTarget->DrawBitmap(m_overlayBitmap, dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+
+    // Draw battle arrow if an attack just happened
+    const auto& world = engine.world();
+    const auto& countries = engine.countries();
+    if (view.battleFromCountry >= 0 && view.battleToCountry >= 0
+        && static_cast<std::size_t>(view.battleFromCountry) < world.countries.size()
+        && static_cast<std::size_t>(view.battleToCountry) < world.countries.size()) {
+        const auto p1 = mapToScreen(
+            world.countries[static_cast<std::size_t>(view.battleFromCountry)].centralPoint.x,
+            world.countries[static_cast<std::size_t>(view.battleFromCountry)].centralPoint.y);
+        const auto p2 = mapToScreen(
+            world.countries[static_cast<std::size_t>(view.battleToCountry)].centralPoint.x,
+            world.countries[static_cast<std::size_t>(view.battleToCountry)].centralPoint.y);
+
+        m_brush->SetColor(D2D1::ColorF(0.95f, 0.15f, 0.15f, 0.92f));
+        m_renderTarget->DrawLine(p1, p2, m_brush, 4.0f);
+
+        // Arrowhead
+        const float dx = p2.x - p1.x;
+        const float dy = p2.y - p1.y;
+        const float len = std::hypot(dx, dy);
+        if (len > 12.0f) {
+            const float ux = dx / len;
+            const float uy = dy / len;
+            const float headLen = 14.0f;
+            const float headW = 7.0f;
+            const D2D1_POINT_2F left = D2D1::Point2F(p2.x - ux * headLen - uy * headW, p2.y - uy * headLen + ux * headW);
+            const D2D1_POINT_2F right = D2D1::Point2F(p2.x - ux * headLen + uy * headW, p2.y - uy * headLen - ux * headW);
+            m_renderTarget->DrawLine(p2, left, m_brush, 3.5f);
+            m_renderTarget->DrawLine(p2, right, m_brush, 3.5f);
+        }
+    }
+
+    // Draw army count badges at each country's centralPoint
+    for (std::size_t i = 0; i < countries.size() && i < world.countries.size(); ++i) {
+        const int idx = static_cast<int>(i);
+        const auto& cDef = world.countries[i];
+        const auto& cSt = countries[i];
+        const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
+
+        const float radius = (idx == view.selectedCountry || idx == view.hoveredCountry) ? 14.5f : 12.5f;
+        const D2D1_ELLIPSE shadowEllipse = D2D1::Ellipse(D2D1::Point2F(center.x + 1.5f, center.y + 1.5f), radius, radius);
+        const D2D1_ELLIPSE badgeEllipse = D2D1::Ellipse(center, radius, radius);
+
+        // Drop shadow
+        m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f));
+        m_renderTarget->FillEllipse(shadowEllipse, m_brush);
+
+        // Owner-colored circle
+        m_brush->SetColor(toColorF(getPlayerColor(cSt.ownerPlayerId), 0.96f));
+        m_renderTarget->FillEllipse(badgeEllipse, m_brush);
+
+        // Crisp border ring
+        if (idx == view.selectedCountry) {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 0.92f, 0.25f, 1.0f));
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.8f);
+        } else if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, idx)) {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 0.25f, 0.25f, 1.0f));
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f);
+        } else if (view.selectedCountry >= 0 && view.showShiftTargets && engine.canShift(view.selectedCountry, idx)) {
+            m_brush->SetColor(D2D1::ColorF(0.2f, 0.95f, 1.0f, 1.0f));
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 2.5f);
+        } else {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
+            m_renderTarget->DrawEllipse(badgeEllipse, m_brush, 1.6f);
+        }
+
+        // Army count text
+        if (m_badgeFont) {
+            const std::wstring countStr = std::to_wstring(cSt.armies);
+            const D2D1_RECT_F textRect = D2D1::RectF(
+                center.x - radius, center.y - radius,
+                center.x + radius, center.y + radius);
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+            m_renderTarget->DrawText(
+                countStr.c_str(),
+                static_cast<UINT32>(countStr.size()),
+                m_badgeFont,
+                textRect,
+                m_brush);
+        }
+
+        // Show country name pill when hovered or selected
+        if ((idx == view.hoveredCountry || idx == view.selectedCountry) && m_labelFont) {
+            const std::wstring nameW = utf8ToWide(cDef.name);
+            const float boxW = std::max(72.0f, static_cast<float>(nameW.size()) * 6.8f + 12.0f);
+            const D2D1_ROUNDED_RECT labelBox = D2D1::RoundedRect(
+                D2D1::RectF(center.x - boxW * 0.5f, center.y + radius + 3.0f, center.x + boxW * 0.5f, center.y + radius + 21.0f),
+                4.0f, 4.0f);
+            m_brush->SetColor(D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.86f));
+            m_renderTarget->FillRoundedRectangle(labelBox, m_brush);
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+            m_renderTarget->DrawText(
+                nameW.c_str(),
+                static_cast<UINT32>(nameW.size()),
+                m_labelFont,
+                D2D1::RectF(labelBox.rect.left + 2.0f, labelBox.rect.top + 2.0f, labelBox.rect.right - 2.0f, labelBox.rect.bottom),
+                m_brush);
+        }
+    }
+
+    const HRESULT hr = m_renderTarget->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        discardDeviceResources();
+    }
+}
+
+} // namespace ksirk::win32

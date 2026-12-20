@@ -94,6 +94,17 @@ ctest --test-dir build-core --output-on-failure
 
 This builds `libksirk_core.a`, `libksirk_core.dll` (shared C ABI library), and runs `ksirk_core_tests` against `ksirk/skins/default/Data/world.desktop`.
 
+## 6. Native Windows Win32 + Direct2D Edition (`win32/`) — Zero External DLLs
+
+To build the lightweight, standalone native Windows frontend (`ksirk-win32.exe`) with **no Qt, no KDE, and no external DLLs** (only built-in Windows 10/11 OS libraries):
+
+```bash
+cmake -S ksirk/win32 -B build-win32 -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win32 -j
+```
+
+Place the `skins/default` directory next to `ksirk-win32.exe` and double-click `ksirk-win32.exe` directly on any Windows 10 or Windows 11 PC.
+
 ## License
 
 KsirK is licensed under the GNU General Public License (GPL v2 or later). See `COPYING` for details.
