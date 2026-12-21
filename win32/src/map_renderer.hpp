@@ -64,7 +64,6 @@ struct RenderViewState {
     int selectedCountry = -1;
     int battleFromCountry = -1;
     int battleToCountry = -1;
-    bool showShiftTargets = false;
     bool showArmyNumbers = false;
     bool isDragging = false;
     int dragFromCountry = -1;
@@ -163,7 +162,7 @@ private:
 
     int m_lastHovered = -2;
     int m_lastSelected = -2;
-    bool m_lastShowShift = false;
+    bool m_lastDragging = false;
 };
 
 } // namespace ksirk::win32

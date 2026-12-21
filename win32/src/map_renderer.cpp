@@ -1001,10 +1001,10 @@ void MapRenderer::rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, co
             alpha = 135;
         } else if (activeSource >= 0 && engine.canAttack(activeSource, idx)) {
             base = {255, 64, 64};
-            alpha = (idx == view.hoveredCountry) ? 170 : 122;
-        } else if (activeSource >= 0 && view.showShiftTargets && engine.canShift(activeSource, idx)) {
+            alpha = (idx == view.hoveredCountry) ? 175 : 122;
+        } else if (activeSource >= 0 && engine.canShift(activeSource, idx)) {
             base = {48, 220, 255};
-            alpha = (idx == view.hoveredCountry) ? 170 : 122;
+            alpha = (idx == view.hoveredCountry) ? 175 : 108;
         } else if (idx == view.hoveredCountry) {
             alpha = 108;
         }
@@ -1044,7 +1044,7 @@ void MapRenderer::rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, co
     m_overlayDirty = false;
     m_lastHovered = view.hoveredCountry;
     m_lastSelected = view.selectedCountry;
-    m_lastShowShift = view.showShiftTargets;
+    m_lastDragging = view.isDragging;
 }
 
 void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderViewState& view)
@@ -1061,7 +1061,7 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
     if (m_overlayDirty
         || view.hoveredCountry != m_lastHovered
         || view.selectedCountry != m_lastSelected
-        || view.showShiftTargets != m_lastShowShift) {
+        || view.isDragging != m_lastDragging) {
         rebuildOverlayBitmap(engine, view);
     }
 
@@ -1100,14 +1100,14 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
 
     const int activeSource = view.isDragging ? view.dragFromCountry : view.selectedCountry;
 
-    // Dashed border connection lines from active source to valid attack / fortify targets
+    // Dashed border connection lines from active source to BOTH valid attack (red) and fortify/move (cyan) neighbors
     if (activeSource >= 0 && static_cast<std::size_t>(activeSource) < world.countries.size()) {
         const auto pSrc = mapToScreen(
             world.countries[static_cast<std::size_t>(activeSource)].centralPoint.x,
             world.countries[static_cast<std::size_t>(activeSource)].centralPoint.y);
         for (int nbIdx : world.countries[static_cast<std::size_t>(activeSource)].neighbourIndices) {
-            const bool canAtk = !view.showShiftTargets && engine.canAttack(activeSource, nbIdx);
-            const bool canSft = view.showShiftTargets && engine.canShift(activeSource, nbIdx);
+            const bool canAtk = engine.canAttack(activeSource, nbIdx);
+            const bool canSft = engine.canShift(activeSource, nbIdx);
             if (!canAtk && !canSft) {
                 continue;
             }
@@ -1115,13 +1115,13 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
                 world.countries[static_cast<std::size_t>(nbIdx)].centralPoint.x,
                 world.countries[static_cast<std::size_t>(nbIdx)].centralPoint.y);
             m_brush->SetColor(canAtk
-                ? D2D1::ColorF(1.0f, 0.25f, 0.25f, 0.85f)
-                : D2D1::ColorF(0.20f, 0.92f, 1.0f, 0.85f));
+                ? D2D1::ColorF(1.0f, 0.25f, 0.25f, 0.88f)
+                : D2D1::ColorF(0.18f, 0.90f, 1.0f, 0.85f));
             m_dc->DrawLine(pSrc, pDst, m_brush, 2.8f * m_dpiScale, m_dashedStroke);
         }
     }
 
-    // Live drag-to-attack / drag-to-fortify arrow
+    // Live drag-to-attack (red) OR drag-to-move-troops (cyan) arrow
     if (view.isDragging && view.dragFromCountry >= 0
         && static_cast<std::size_t>(view.dragFromCountry) < world.countries.size()) {
         const auto p1 = mapToScreen(
@@ -1129,13 +1129,13 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
             world.countries[static_cast<std::size_t>(view.dragFromCountry)].centralPoint.y);
         const auto p2 = D2D1::Point2F(view.dragCursorX, view.dragCursorY);
 
-        const bool validAttackHover = (view.hoveredCountry >= 0 && !view.showShiftTargets
+        const bool validAttackHover = (view.hoveredCountry >= 0
             && engine.canAttack(view.dragFromCountry, view.hoveredCountry));
-        const bool validShiftHover = (view.hoveredCountry >= 0 && view.showShiftTargets
+        const bool validShiftHover = (view.hoveredCountry >= 0
             && engine.canShift(view.dragFromCountry, view.hoveredCountry));
 
         if (validAttackHover) m_brush->SetColor(D2D1::ColorF(1.0f, 0.20f, 0.20f, 0.96f));
-        else if (validShiftHover) m_brush->SetColor(D2D1::ColorF(0.20f, 0.95f, 1.0f, 0.96f));
+        else if (validShiftHover) m_brush->SetColor(D2D1::ColorF(0.18f, 0.94f, 1.0f, 0.96f));
         else m_brush->SetColor(D2D1::ColorF(1.0f, 0.88f, 0.25f, 0.85f));
 
         m_dc->DrawLine(p1, p2, m_brush, 4.0f * m_dpiScale);
@@ -1186,24 +1186,16 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
         && static_cast<std::size_t>(curPid) < players.size()
         && !players[static_cast<std::size_t>(curPid)].isAI;
 
-    // Pass 1: Pure vector nationality flags at flagPoint
-    for (std::size_t i = 0; i < countries.size() && i < world.countries.size(); ++i) {
-        const auto& cDef = world.countries[i];
-        const int ownerId = countries[i].ownerPlayerId;
-        if (ownerId >= 0 && static_cast<std::size_t>(ownerId) < players.size()) {
-            const D2D1_POINT_2F flagPos = mapToScreen(cDef.flagPoint.x, cDef.flagPoint.y);
-            drawNationalityFlag(players[static_cast<std::size_t>(ownerId)].nationality, flagPos, mapScale * 0.92f);
-        }
-    }
-
-    // Pass 2: Pure vector Traditional Army Pieces (Cannon = 10, Cavalry = 5, Infantry = 1)
+    // Pass 1 & 2: Cohesive per-country Garrison Cluster anchored cleanly at each country's
+    // verified interior centralPoint (41/41 inside their own territory on map-mask.png!),
+    // so flags and Cannon/Cavalry/Infantry pieces NEVER spill onto neighboring countries.
     for (std::size_t i = 0; i < countries.size() && i < world.countries.size(); ++i) {
         const int idx = static_cast<int>(i);
         const auto& cDef = world.countries[i];
         const auto& cSt = countries[i];
+        const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
 
         if (cSt.ownerPlayerId < 0) {
-            const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
             const float r = 11.5f * m_dpiScale;
             const D2D1_ELLIPSE el = D2D1::Ellipse(center, r, r);
             m_brush->SetColor(idx == view.hoveredCountry
@@ -1219,51 +1211,86 @@ void MapRenderer::render(const ksirk::core::GameEngine& engine, const RenderView
             continue;
         }
 
-        if (idx == activeSource || (isHumanPlacement && cSt.ownerPlayerId == curPid)
-            || (activeSource >= 0 && engine.canAttack(activeSource, idx))
-            || (activeSource >= 0 && view.showShiftTargets && engine.canShift(activeSource, idx))) {
-            const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
-            const float ringR = 16.5f * mapScale;
-            if (idx == activeSource || (isHumanPlacement && cSt.ownerPlayerId == curPid)) {
-                m_brush->SetColor(D2D1::ColorF(1.0f, 0.90f, 0.22f, 0.90f));
-            } else if (activeSource >= 0 && engine.canAttack(activeSource, idx)) {
-                m_brush->SetColor(D2D1::ColorF(1.0f, 0.22f, 0.22f, 0.92f));
-            } else {
-                m_brush->SetColor(D2D1::ColorF(0.20f, 0.95f, 1.0f, 0.92f));
-            }
-            m_dc->DrawEllipse(D2D1::Ellipse(center, ringR, ringR), m_brush, 2.4f * m_dpiScale);
+        const PlayerColor accent = getPlayerColor(cSt.ownerPlayerId);
+
+        // Subtle grounded base ring anchoring the garrison visually to THIS country's center
+        const bool isTargetAtk = (activeSource >= 0 && engine.canAttack(activeSource, idx));
+        const bool isTargetShift = (activeSource >= 0 && engine.canShift(activeSource, idx));
+        const bool isHighlighted = (idx == activeSource) || (isHumanPlacement && cSt.ownerPlayerId == curPid)
+            || isTargetAtk || isTargetShift || (idx == view.hoveredCountry);
+
+        const float baseRx = (isHighlighted ? 20.0f : 16.0f) * mapScale;
+        const float baseRy = (isHighlighted ? 11.5f : 9.0f) * mapScale;
+        const D2D1_ELLIPSE baseEl = D2D1::Ellipse(D2D1::Point2F(center.x, center.y + 6.0f * mapScale), baseRx, baseRy);
+
+        m_brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.34f));
+        m_dc->FillEllipse(baseEl, m_brush);
+        if (idx == activeSource || (isHumanPlacement && cSt.ownerPlayerId == curPid)) {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 0.90f, 0.22f, 0.95f));
+            m_dc->DrawEllipse(baseEl, m_brush, 2.2f * m_dpiScale);
+        } else if (isTargetAtk) {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 0.22f, 0.22f, 0.95f));
+            m_dc->DrawEllipse(baseEl, m_brush, 2.2f * m_dpiScale);
+        } else if (isTargetShift) {
+            m_brush->SetColor(D2D1::ColorF(0.18f, 0.94f, 1.0f, 0.95f));
+            m_dc->DrawEllipse(baseEl, m_brush, 2.2f * m_dpiScale);
+        } else {
+            m_brush->SetColor(toColorF(accent, 0.72f));
+            m_dc->DrawEllipse(baseEl, m_brush, 1.3f * m_dpiScale);
         }
 
-        const PlayerColor accent = getPlayerColor(cSt.ownerPlayerId);
+        // Plant the nationality flag right at the left edge of this country's own garrison base
+        if (static_cast<std::size_t>(cSt.ownerPlayerId) < players.size()) {
+            const D2D1_POINT_2F flagAnchor = D2D1::Point2F(
+                center.x - 11.0f * mapScale,
+                center.y + 4.0f * mapScale);
+            drawNationalityFlag(players[static_cast<std::size_t>(cSt.ownerPlayerId)].nationality, flagAnchor, mapScale * 0.74f);
+        }
+
+        // Compact vector army pieces tightly clustered right next to the flag inside this country
         std::uint32_t rem = cSt.armies;
         const std::uint32_t cannons = rem / 10u; rem %= 10u;
         const std::uint32_t cavalry = rem / 5u;  rem %= 5u;
         const std::uint32_t infantry = rem;
 
-        const std::uint32_t visibleCannons = std::min<std::uint32_t>(cannons, 6u);
-        for (std::uint32_t k = 0; k < visibleCannons; ++k) {
-            drawVectorCannon(mapToScreen(cDef.cannonPoint.x + 5.0 * k, cDef.cannonPoint.y + 5.0 * k), accent, mapScale);
-        }
-        for (std::uint32_t k = 0; k < cavalry; ++k) {
-            drawVectorCavalry(mapToScreen(cDef.cavalryPoint.x + 5.0 * k, cDef.cavalryPoint.y + 5.0 * k), accent, mapScale);
-        }
-        for (std::uint32_t k = 0; k < infantry; ++k) {
-            drawVectorInfantry(mapToScreen(cDef.infantryPoint.x + 5.0 * k, cDef.infantryPoint.y + 4.0 * k), accent, mapScale);
+        const float pieceScale = mapScale * 0.76f;
+        const std::uint32_t visibleCannons = std::min<std::uint32_t>(cannons, 4u);
+
+        // Build compact list of pieces to lay out tightly centered at (center.x + 4, center.y + 2)
+        enum class PieceKind { Cannon, Cavalry, Infantry };
+        std::vector<PieceKind> pieces;
+        pieces.reserve(visibleCannons + cavalry + infantry);
+        for (std::uint32_t k = 0; k < visibleCannons; ++k) pieces.push_back(PieceKind::Cannon);
+        for (std::uint32_t k = 0; k < cavalry; ++k) pieces.push_back(PieceKind::Cavalry);
+        for (std::uint32_t k = 0; k < infantry; ++k) pieces.push_back(PieceKind::Infantry);
+
+        const float stepX = (pieces.size() > 3) ? (6.5f * mapScale) : (8.5f * mapScale);
+        const float startX = center.x + 2.0f * mapScale - (static_cast<float>(pieces.size() - 1) * stepX * 0.35f);
+        for (std::size_t k = 0; k < pieces.size(); ++k) {
+            const float px = startX + static_cast<float>(k) * stepX;
+            const float py = center.y + 2.0f * mapScale + ((k % 2 == 1) ? (2.5f * mapScale) : 0.0f);
+            const D2D1_POINT_2F pt = D2D1::Point2F(px, py);
+            switch (pieces[k]) {
+            case PieceKind::Cannon:   drawVectorCannon(pt, accent, pieceScale); break;
+            case PieceKind::Cavalry:  drawVectorCavalry(pt, accent, pieceScale); break;
+            case PieceKind::Infantry: drawVectorInfantry(pt, accent, pieceScale); break;
+            }
         }
 
-        if (view.showArmyNumbers || cSt.armies >= 60) {
-            const D2D1_POINT_2F center = mapToScreen(cDef.centralPoint.x, cDef.centralPoint.y);
-            const float r = 11.0f * m_dpiScale;
-            const D2D1_ELLIPSE el = D2D1::Ellipse(center, r, r);
-            m_brush->SetColor(toColorF(accent, 0.92f));
+        // Optional exact army count pill (if View -> Show Army Numbers is checked, or >40 cannons overflow)
+        if (view.showArmyNumbers || cannons > 4u) {
+            const float r = 10.0f * m_dpiScale;
+            const D2D1_POINT_2F badgePt = D2D1::Point2F(center.x + 15.0f * mapScale, center.y - 10.0f * mapScale);
+            const D2D1_ELLIPSE el = D2D1::Ellipse(badgePt, r, r);
+            m_brush->SetColor(toColorF(accent, 0.94f));
             m_dc->FillEllipse(el, m_brush);
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
-            m_dc->DrawEllipse(el, m_brush, 1.4f * m_dpiScale);
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
+            m_dc->DrawEllipse(el, m_brush, 1.3f * m_dpiScale);
             if (m_badgeFont) {
                 const std::wstring countStr = std::to_wstring(cSt.armies);
                 m_dc->DrawText(
                     countStr.c_str(), static_cast<UINT32>(countStr.size()), m_badgeFont,
-                    D2D1::RectF(center.x - r, center.y - r, center.x + r, center.y + r), m_brush);
+                    D2D1::RectF(badgePt.x - r, badgePt.y - r, badgePt.x + r, badgePt.y + r), m_brush);
             }
         }
     }

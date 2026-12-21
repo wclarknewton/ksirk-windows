@@ -39,9 +39,6 @@ constexpr int IDM_HELP_HOWTO = 1020;
 constexpr int IDM_HELP_ABOUT = 1021;
 
 constexpr int IDC_DICE_COMBO = 2001;
-constexpr int IDC_FORTIFY_CHECK = 2002;
-constexpr int IDC_MOVE_SLIDER = 2003;
-constexpr int IDC_CONFIRM_MOVE = 2004;
 constexpr int IDC_AUTOPLACE_BTN = 2005;
 constexpr int IDC_GOAL_BTN = 2006;
 constexpr int IDC_ENDTURN_BTN = 2007;
@@ -191,10 +188,7 @@ struct AppState {
     HWND lblDice = nullptr;
     HWND diceCombo = nullptr;
     HWND autoAttackCheck = nullptr;
-    HWND fortifyCheck = nullptr;
-    HWND lblMove = nullptr;
-    HWND moveSlider = nullptr;
-    HWND btnConfirmMove = nullptr;
+    HWND lblDragHint = nullptr;
     HWND btnAutoPlace = nullptr;
     HWND btnGoal = nullptr;
     HWND btnEndTurn = nullptr;
@@ -211,8 +205,6 @@ struct AppState {
     MapRenderer renderer;
     RenderViewState view;
 
-    int pendingShiftFrom = -1;
-    int pendingShiftTo = -1;
     bool autoAttackActive = false;
     int autoAttackFrom = -1;
     int autoAttackTo = -1;
@@ -252,10 +244,8 @@ struct AppState {
         apply(lblDice, uiFont);
         apply(diceCombo, uiFont);
         apply(autoAttackCheck, uiFont);
-        apply(fortifyCheck, uiFont);
         apply(fastAiCheck, uiFont);
-        apply(lblMove, uiFont);
-        apply(btnConfirmMove, uiFont);
+        apply(lblDragHint, listFont);
         apply(btnAutoPlace, uiFont);
         apply(btnGoal, uiFont);
         apply(btnEndTurn, uiFont);
@@ -360,36 +350,6 @@ struct AppState {
         SetTimer(mainHwnd, TIMER_CLEAR_BATTLE, 2000, nullptr);
     }
 
-    void configureMoveSlider(bool active, int minVal, int maxVal, int initialVal, const std::wstring& caption)
-    {
-        SetWindowTextW(lblMove, caption.c_str());
-        EnableWindow(moveSlider, active ? TRUE : FALSE);
-        EnableWindow(btnConfirmMove, active ? TRUE : FALSE);
-        if (active && maxVal >= minVal) {
-            SendMessageW(moveSlider, TBM_SETRANGEMIN, FALSE, minVal);
-            SendMessageW(moveSlider, TBM_SETRANGEMAX, TRUE, maxVal);
-            SendMessageW(moveSlider, TBM_SETPOS, TRUE, std::clamp(initialVal, minVal, maxVal));
-            updateMoveLabel();
-        }
-    }
-
-    void updateMoveLabel()
-    {
-        const int pos = static_cast<int>(SendMessageW(moveSlider, TBM_GETPOS, 0, 0));
-        if (engine.phase() == GamePhase::Invade) {
-            std::wstring text = L"Invasion Move: " + std::to_wstring(pos)
-                + L" armies (min " + std::to_wstring(engine.minInvasionArmies())
-                + L", max " + std::to_wstring(engine.maxInvasionArmies()) + L")";
-            SetWindowTextW(lblMove, text.c_str());
-        } else if (pendingShiftFrom >= 0 && pendingShiftTo >= 0) {
-            const auto& w = engine.world().countries;
-            std::wstring text = L"Shift " + std::to_wstring(pos) + L": "
-                + utf8ToWide(w[static_cast<std::size_t>(pendingShiftFrom)].name) + L" -> "
-                + utf8ToWide(w[static_cast<std::size_t>(pendingShiftTo)].name);
-            SetWindowTextW(lblMove, text.c_str());
-        }
-    }
-
     void refreshUi()
     {
         const int pid = engine.currentPlayerId();
@@ -448,28 +408,9 @@ struct AppState {
         EnableWindow(btnAutoPlace, (human && (isClaim || isPlacement)) ? TRUE : FALSE);
         EnableWindow(diceCombo, (human && isAttack && !autoAttackActive) ? TRUE : FALSE);
         EnableWindow(autoAttackCheck, (human && isAttack) ? TRUE : FALSE);
-        EnableWindow(fortifyCheck, (human && isAttack && !autoAttackActive && !engine.shiftedThisTurn()) ? TRUE : FALSE);
         SetWindowTextW(btnEndTurn, autoAttackActive ? L"Stop Attack" : L"End Turn");
         EnableWindow(btnEndTurn, (human && isAttack) ? TRUE : FALSE);
         EnableWindow(btnGoal, (pid >= 0) ? TRUE : FALSE);
-
-        if (!isAttack) {
-            SendMessageW(fortifyCheck, BM_SETCHECK, BST_UNCHECKED, 0);
-            view.showShiftTargets = false;
-            pendingShiftFrom = -1;
-            pendingShiftTo = -1;
-        }
-
-        if (isInvade && human) {
-            const int minM = static_cast<int>(engine.minInvasionArmies());
-            const int maxM = static_cast<int>(engine.maxInvasionArmies());
-            configureMoveSlider(true, minM, maxM, maxM, L"Invasion Move:");
-        } else if (pendingShiftFrom >= 0 && pendingShiftTo >= 0 && human && isAttack) {
-            const int maxM = static_cast<int>(engine.countries()[static_cast<std::size_t>(pendingShiftFrom)].armies - 1);
-            configureMoveSlider(true, 1, std::max(1, maxM), std::max(1, maxM), L"Fortify Shift:");
-        } else {
-            configureMoveSlider(false, 1, 1, 1, L"Move Armies (Invasion / Fortify):");
-        }
 
         SendMessageW(playersList, LB_RESETCONTENT, 0, 0);
         for (const auto& p : engine.players()) {
@@ -510,10 +451,8 @@ struct AppState {
             sbRight = L"Left-click YOUR golden-ringed territory (+1 army), Right-click (+5), or click Auto-Place.";
         } else if (isInvade) {
             sbRight = L"Choose invasion armies and click Move.";
-        } else if (isAttack && view.showShiftTargets) {
-            sbRight = L"Fortify Mode: Drag or click from your territory to a cyan neighbor.";
         } else if (isAttack) {
-            sbRight = L"Drag from your territory to a red neighbor (or click source -> target) to attack, or End Turn.";
+            sbRight = L"Drag to red enemy to attack, drag to cyan ally to move troops & end turn, or click End Turn.";
         } else if (phase == GamePhase::GameOver) {
             sbRight = L"Game Over! Choose Game -> New Game to play again.";
         }
@@ -572,8 +511,6 @@ struct AppState {
         const bool keepNumbers = view.showArmyNumbers;
         view = RenderViewState{};
         view.showArmyNumbers = keepNumbers;
-        pendingShiftFrom = -1;
-        pendingShiftTo = -1;
         gameOverAnnounced = false;
         nextAiDelayMs = 320;
         customStatusHint.clear();
@@ -704,6 +641,45 @@ struct AppState {
         runSingleHumanAttackRoll(fromIdx, toIdx);
     }
 
+    void executeHumanTroopMove(int fromIdx, int toIdx)
+    {
+        if (!isCurrentPlayerHuman() || !engine.canShift(fromIdx, toIdx)) {
+            return;
+        }
+        stopAutoAttack();
+        const auto totalFrom = engine.countries()[static_cast<std::size_t>(fromIdx)].armies;
+        if (totalFrom < 2) {
+            return;
+        }
+        const std::uint32_t maxMove = totalFrom - 1;
+        auto chosen = showTroopMoveDialog(
+            mainHwnd,
+            hInstance,
+            uiFont,
+            boldFont,
+            engine.world().countries[static_cast<std::size_t>(fromIdx)].name,
+            engine.world().countries[static_cast<std::size_t>(toIdx)].name,
+            totalFrom,
+            maxMove);
+        if (!chosen.has_value()) {
+            refreshUi();
+            return;
+        }
+
+        if (engine.shift(fromIdx, toIdx, *chosen)) {
+            appendLog(L"Moved " + std::to_wstring(*chosen) + L" armies: "
+                + utf8ToWide(engine.world().countries[static_cast<std::size_t>(fromIdx)].name)
+                + L" -> "
+                + utf8ToWide(engine.world().countries[static_cast<std::size_t>(toIdx)].name));
+            clearBattleVisuals();
+            view.selectedCountry = -1;
+            if (engine.phase() == GamePhase::SelectAttack) {
+                engine.endTurn();
+            }
+        }
+        refreshUi();
+    }
+
     void handleMapClick(int countryIdx, bool rightClick)
     {
         customStatusHint.clear();
@@ -724,8 +700,6 @@ struct AppState {
 
         if (countryIdx < 0) {
             view.selectedCountry = -1;
-            pendingShiftFrom = -1;
-            pendingShiftTo = -1;
             refreshUi();
             return;
         }
@@ -774,30 +748,11 @@ struct AppState {
 
         if (rightClick) {
             view.selectedCountry = -1;
-            pendingShiftFrom = -1;
-            pendingShiftTo = -1;
             refreshUi();
             return;
         }
 
         if (phase == GamePhase::SelectAttack) {
-            if (view.showShiftTargets) {
-                if (view.selectedCountry >= 0 && engine.canShift(view.selectedCountry, countryIdx)) {
-                    pendingShiftFrom = view.selectedCountry;
-                    pendingShiftTo = countryIdx;
-                    refreshUi();
-                    return;
-                }
-                if (engine.countries()[static_cast<std::size_t>(countryIdx)].ownerPlayerId == pid
-                    && engine.countries()[static_cast<std::size_t>(countryIdx)].armies >= 2) {
-                    view.selectedCountry = countryIdx;
-                    pendingShiftFrom = -1;
-                    pendingShiftTo = -1;
-                    refreshUi();
-                }
-                return;
-            }
-
             // 1. If a source is selected and user clicked a valid enemy neighbor -> attack!
             if (view.selectedCountry >= 0 && engine.canAttack(view.selectedCountry, countryIdx)) {
                 executeHumanAttack(view.selectedCountry, countryIdx);
@@ -847,32 +802,6 @@ struct AppState {
                 + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name) + L".";
             view.selectedCountry = -1;
             refreshUi();
-        }
-    }
-
-    void handleConfirmMove()
-    {
-        if (!isCurrentPlayerHuman()) return;
-        const auto count = static_cast<std::uint32_t>(SendMessageW(moveSlider, TBM_GETPOS, 0, 0));
-        if (engine.phase() == GamePhase::Invade) {
-            const int toIdx = engine.pendingInvasionTo();
-            if (engine.invade(count)) {
-                appendLog(L"Invaded " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(toIdx)].name)
-                    + L" with " + std::to_wstring(count) + L" armies.");
-                view.selectedCountry = toIdx;
-                refreshUi();
-            }
-        } else if (pendingShiftFrom >= 0 && pendingShiftTo >= 0) {
-            if (engine.shift(pendingShiftFrom, pendingShiftTo, count)) {
-                appendLog(L"Fortified " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(pendingShiftTo)].name)
-                    + L" with +" + std::to_wstring(count) + L" armies.");
-                pendingShiftFrom = -1;
-                pendingShiftTo = -1;
-                view.selectedCountry = -1;
-                view.showShiftTargets = false;
-                SendMessageW(fortifyCheck, BM_SETCHECK, BST_UNCHECKED, 0);
-                refreshUi();
-            }
         }
     }
 
@@ -956,9 +885,10 @@ struct AppState {
         if (GetOpenFileNameW(&ofn)) {
             auto res = loadGameFromFile(engine, loadedWorldDef, std::filesystem::path(filePath));
             if (res.ok) {
+                stopAutoAttack();
+                const bool keepNumbers = view.showArmyNumbers;
                 view = RenderViewState{};
-                pendingShiftFrom = -1;
-                pendingShiftTo = -1;
+                view.showArmyNumbers = keepNumbers;
                 customStatusHint.clear();
                 gameOverAnnounced = (engine.phase() == GamePhase::GameOver);
                 appendLog(L"Loaded save: " + std::wstring(filePath));
@@ -995,17 +925,12 @@ struct AppState {
         MoveWindow(lblCountryInfo, sx, y, sw, dip(48), TRUE); y += dip(56);
 
         MoveWindow(lblDice, sx, y + dip(4), dip(96), dip(24), TRUE);
-        MoveWindow(diceCombo, sx + dip(102), y, sw - dip(102), dip(180), TRUE); y += dip(34);
+        MoveWindow(diceCombo, sx + dip(102), y, sw - dip(102), dip(180), TRUE); y += dip(36);
 
-        const int thirdW = sw / 3;
-        MoveWindow(autoAttackCheck, sx, y, thirdW + dip(8), dip(26), TRUE);
-        MoveWindow(fortifyCheck, sx + thirdW + dip(10), y, thirdW + dip(6), dip(26), TRUE);
-        MoveWindow(fastAiCheck, sx + (thirdW + dip(8)) * 2, y, sw - (thirdW + dip(8)) * 2, dip(26), TRUE); y += dip(34);
+        MoveWindow(autoAttackCheck, sx, y, sw / 2, dip(26), TRUE);
+        MoveWindow(fastAiCheck, sx + sw / 2 + dip(6), y, sw / 2 - dip(6), dip(26), TRUE); y += dip(32);
 
-        MoveWindow(lblMove, sx, y, sw, dip(22), TRUE); y += dip(24);
-        const int confirmW = dip(118);
-        MoveWindow(moveSlider, sx, y, sw - confirmW - dip(8), dip(34), TRUE);
-        MoveWindow(btnConfirmMove, sx + sw - confirmW, y, confirmW, dip(34), TRUE); y += dip(44);
+        MoveWindow(lblDragHint, sx, y, sw, dip(34), TRUE); y += dip(40);
 
         const int gap = dip(8);
         const int btnW = (sw - gap * 2) / 3;
@@ -1124,16 +1049,14 @@ LRESULT CALLBACK mapCanvasProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             const int toIdx = hit.value_or(-1);
 
             if (toIdx >= 0 && toIdx != fromIdx) {
-                if (app->view.showShiftTargets && app->engine.canShift(fromIdx, toIdx)) {
-                    app->view.selectedCountry = fromIdx;
-                    app->pendingShiftFrom = fromIdx;
-                    app->pendingShiftTo = toIdx;
-                    app->refreshUi();
-                    return 0;
-                }
-                if (!app->view.showShiftTargets && app->engine.canAttack(fromIdx, toIdx)) {
+                if (app->engine.canAttack(fromIdx, toIdx)) {
                     app->view.selectedCountry = fromIdx;
                     app->executeHumanAttack(fromIdx, toIdx);
+                    return 0;
+                }
+                if (app->engine.canShift(fromIdx, toIdx)) {
+                    app->view.selectedCountry = fromIdx;
+                    app->executeHumanTroopMove(fromIdx, toIdx);
                     return 0;
                 }
             }
@@ -1227,20 +1150,12 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         app->autoAttackCheck = CreateWindowExW(0, L"BUTTON", L"Auto-Attack",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             0, 0, 110, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AUTOATK_CHECK)), app->hInstance, nullptr);
-        app->fortifyCheck = CreateWindowExW(0, L"BUTTON", L"Fortify Mode",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-            0, 0, 120, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FORTIFY_CHECK)), app->hInstance, nullptr);
         app->fastAiCheck = CreateWindowExW(0, L"BUTTON", L"Fast AI",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             0, 0, 100, 22, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FASTAI_CHECK)), app->hInstance, nullptr);
-        app->lblMove = CreateWindowExW(0, L"STATIC", L"Move Armies:",
-            WS_CHILD | WS_VISIBLE, 0, 0, 200, 18, hwnd, nullptr, app->hInstance, nullptr);
-        app->moveSlider = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
-            WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | WS_TABSTOP,
-            0, 0, 180, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_MOVE_SLIDER)), app->hInstance, nullptr);
-        app->btnConfirmMove = CreateWindowExW(0, L"BUTTON", L"Confirm Move",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
-            0, 0, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CONFIRM_MOVE)), app->hInstance, nullptr);
+        app->lblDragHint = CreateWindowExW(0, L"STATIC",
+            L"Drag to red enemy = Attack\r\nDrag to cyan ally = Move troops & end turn",
+            WS_CHILD | WS_VISIBLE, 0, 0, 260, 34, hwnd, nullptr, app->hInstance, nullptr);
         app->btnAutoPlace = CreateWindowExW(0, L"BUTTON", L"Auto-Place",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
             0, 0, 90, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AUTOPLACE_BTN)), app->hInstance, nullptr);
@@ -1310,12 +1225,6 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return 0;
     }
 
-    case WM_HSCROLL:
-        if (app && reinterpret_cast<HWND>(lParam) == app->moveSlider) {
-            app->updateMoveLabel();
-        }
-        return 0;
-
     case WM_TIMER:
         if (!app) return 0;
         if (wParam == TIMER_AI_STEP) {
@@ -1366,17 +1275,8 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 app->refreshUi();
             }
             return 0;
-        case IDC_FORTIFY_CHECK:
-            app->view.showShiftTargets = (SendMessageW(app->fortifyCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            app->pendingShiftFrom = -1;
-            app->pendingShiftTo = -1;
-            app->refreshUi();
-            return 0;
         case IDC_FASTAI_CHECK:
             app->scheduleAiIfNeeded();
-            return 0;
-        case IDC_CONFIRM_MOVE:
-            app->handleConfirmMove();
             return 0;
         case IDC_AUTOPLACE_BTN:
         case IDM_TURN_AUTOPLACE:
@@ -1422,8 +1322,6 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (app->isCurrentPlayerHuman() && app->engine.phase() == GamePhase::SelectAttack) {
                 app->clearBattleVisuals();
                 app->view.selectedCountry = -1;
-                app->pendingShiftFrom = -1;
-                app->pendingShiftTo = -1;
                 app->customStatusHint.clear();
                 app->engine.endTurn();
                 app->appendLog(L"Ended turn.");
@@ -1442,9 +1340,10 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 L"   • Click one of your territories with 2+ armies (highlights gold).\n"
                 L"   • Valid enemy targets glow red — click any red territory to attack!\n"
                 L"   • If you conquer it, choose invasion armies on the slider and click Confirm Move.\n\n"
-                L"3. Fortifying (1 per turn):\n"
-                L"   • Check 'Fortify Mode', click your source territory, then click a cyan neighbor.\n\n"
-                L"4. Finish Turn:\n"
+                L"3. End-of-Turn Troop Movement:\n"
+                L"   • Simply drag from any of your territories (2+ armies) onto a glowing cyan neighbor.\n"
+                L"   • Confirm how many armies to move — this automatically completes your turn!\n\n"
+                L"4. Or Finish Without Moving:\n"
                 L"   • Click 'End Turn' (Ctrl+E) to pass play to the next commander.",
                 L"How to Play KsirK",
                 MB_OK | MB_ICONINFORMATION);
