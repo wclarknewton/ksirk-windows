@@ -541,6 +541,11 @@ struct AppState {
             pendingInvadePrompt = false;
             return;
         }
+        if (IsIconic(mainHwnd)) {
+            // Defer modal dialog until window is restored so it never spawns off-screen
+            SetTimer(mainHwnd, TIMER_INVADE_PROMPT, 300, nullptr);
+            return;
+        }
         pendingInvadePrompt = false;
         const int fromIdx = pendingInvadeFrom;
         const int toIdx = pendingInvadeTo;

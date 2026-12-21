@@ -249,12 +249,34 @@ bool showNewGameDialog(
     state.dpi = queryWindowDpi(owner);
     state.result = &outOptions;
 
-    RECT ownerRc{};
-    GetWindowRect(owner, &ownerRc);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    HMONITOR hMon = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+    RECT workArea{};
+    if (GetMonitorInfoW(hMon, &mi)) {
+        workArea = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    }
+
     const int dlgW = state.dip(480);
     const int dlgH = state.dip(442);
-    const int x = ownerRc.left + std::max<int>(0, ((ownerRc.right - ownerRc.left) - dlgW) / 2);
-    const int y = ownerRc.top + std::max<int>(0, ((ownerRc.bottom - ownerRc.top) - dlgH) / 2);
+
+    RECT anchorRc = workArea;
+    if (owner && !IsIconic(owner)) {
+        RECT ownerRc{};
+        if (GetWindowRect(owner, &ownerRc)
+            && ownerRc.right > ownerRc.left
+            && ownerRc.bottom > ownerRc.top
+            && ownerRc.left > -10000 && ownerRc.top > -10000) {
+            anchorRc = ownerRc;
+        }
+    }
+
+    int x = anchorRc.left + ((anchorRc.right - anchorRc.left) - dlgW) / 2;
+    int y = anchorRc.top + ((anchorRc.bottom - anchorRc.top) - dlgH) / 2;
+    x = std::clamp(x, static_cast<int>(workArea.left), std::max<int>(workArea.left, workArea.right - dlgW));
+    y = std::clamp(y, static_cast<int>(workArea.top), std::max<int>(workArea.top, workArea.bottom - dlgH));
 
     EnableWindow(owner, FALSE);
     HWND dlg = CreateWindowExW(
@@ -267,6 +289,8 @@ bool showNewGameDialog(
         nullptr,
         hInstance,
         &state);
+    BringWindowToTop(dlg);
+    SetForegroundWindow(dlg);
 
     MSG msg{};
     while (!state.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
