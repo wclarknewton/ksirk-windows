@@ -1472,8 +1472,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
     }
 
     NewGameOptions defaultOpts;
-    defaultOpts.useGoals = true;
-    defaultOpts.claimCountriesManually = true;
+    defaultOpts.useGoals = false;
+    defaultOpts.claimCountriesManually = false;
     defaultOpts.players = {
         {"Commander (You)", "France", false},
         {"Napoleon", "United Kingdom", true},

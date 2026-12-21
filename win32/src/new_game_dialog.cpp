@@ -17,6 +17,7 @@ constexpr int IDC_START_BTN = 3003;
 constexpr int IDC_CANCEL_BTN = 3004;
 constexpr int IDC_NAME_BASE = 3100;
 constexpr int IDC_AI_BASE = 3200;
+constexpr int IDC_NATION_BASE = 3300;
 
 UINT queryWindowDpi(HWND hwnd)
 {
@@ -64,9 +65,11 @@ struct DialogState {
     HWND countCombo = nullptr;
     HWND goalsCheck = nullptr;
     HWND claimCheck = nullptr;
+    std::array<HWND, 6> rowLabels{};
+    std::array<HWND, 6> nationCombos{};
     std::array<HWND, 6> nameEdits{};
     std::array<HWND, 6> aiChecks{};
-    std::array<HWND, 6> rowLabels{};
+    std::array<int, 6> prevNationSel{0, 1, 2, 3, 4, 5};
 
     int dip(int v) const { return MulDiv(v, static_cast<int>(dpi), 96); }
 
@@ -77,9 +80,30 @@ struct DialogState {
         for (int i = 0; i < 6; ++i) {
             BOOL en = (i < count) ? TRUE : FALSE;
             EnableWindow(rowLabels[static_cast<std::size_t>(i)], en);
+            EnableWindow(nationCombos[static_cast<std::size_t>(i)], en);
             EnableWindow(nameEdits[static_cast<std::size_t>(i)], en);
             EnableWindow(aiChecks[static_cast<std::size_t>(i)], en);
         }
+    }
+
+    void handleNationChanged(int rowIdx)
+    {
+        if (rowIdx < 0 || rowIdx >= 6) return;
+        const int newSel = static_cast<int>(SendMessageW(nationCombos[static_cast<std::size_t>(rowIdx)], CB_GETCURSEL, 0, 0));
+        const int oldSel = prevNationSel[static_cast<std::size_t>(rowIdx)];
+        if (newSel < 0 || newSel == oldSel) return;
+
+        // Swap if another slot already has this nation so flags stay unique
+        for (int j = 0; j < 6; ++j) {
+            if (j == rowIdx) continue;
+            const int otherSel = static_cast<int>(SendMessageW(nationCombos[static_cast<std::size_t>(j)], CB_GETCURSEL, 0, 0));
+            if (otherSel == newSel) {
+                SendMessageW(nationCombos[static_cast<std::size_t>(j)], CB_SETCURSEL, static_cast<WPARAM>(oldSel), 0);
+                prevNationSel[static_cast<std::size_t>(j)] = oldSel;
+                break;
+            }
+        }
+        prevNationSel[static_cast<std::size_t>(rowIdx)] = newSel;
     }
 
     void collectResult()
@@ -100,7 +124,11 @@ struct DialogState {
             cfg.name = std::move(name);
             cfg.isAI = (SendMessageW(aiChecks[static_cast<std::size_t>(i)], BM_GETCHECK, 0, 0) == BST_CHECKED);
             if (world && !world->nationalities.empty()) {
-                cfg.nationality = world->nationalities[static_cast<std::size_t>(i) % world->nationalities.size()].name;
+                int nSel = static_cast<int>(SendMessageW(nationCombos[static_cast<std::size_t>(i)], CB_GETCURSEL, 0, 0));
+                if (nSel < 0 || static_cast<std::size_t>(nSel) >= world->nationalities.size()) {
+                    nSel = i % static_cast<int>(world->nationalities.size());
+                }
+                cfg.nationality = world->nationalities[static_cast<std::size_t>(nSel)].name;
             }
             result->players.push_back(std::move(cfg));
         }
@@ -129,62 +157,84 @@ LRESULT CALLBACK newGameDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         st->countCombo = CreateWindowExW(0, L"COMBOBOX", nullptr,
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
-            S(175), S(16), S(115), S(180), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_COUNT_COMBO)), cs->hInstance, nullptr);
+            S(172), S(16), S(120), S(180), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_COUNT_COMBO)), cs->hInstance, nullptr);
         setFont(st->countCombo);
         for (int n = 2; n <= 6; ++n) {
             std::wstring label = std::to_wstring(n) + L" Players";
             SendMessageW(st->countCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         }
-        SendMessageW(st->countCombo, CB_SETCURSEL, 2, 0);
+        SendMessageW(st->countCombo, CB_SETCURSEL, 2, 0); // Default: 4 players
+
+        // Column headers
+        HWND hdrPos = CreateWindowExW(0, L"STATIC", L"Pos", WS_CHILD | WS_VISIBLE, S(18), S(54), S(34), S(20), hwnd, nullptr, cs->hInstance, nullptr);
+        HWND hdrNat = CreateWindowExW(0, L"STATIC", L"Country / Flag", WS_CHILD | WS_VISIBLE, S(56), S(54), S(150), S(20), hwnd, nullptr, cs->hInstance, nullptr);
+        HWND hdrName = CreateWindowExW(0, L"STATIC", L"Player Name", WS_CHILD | WS_VISIBLE, S(214), S(54), S(175), S(20), hwnd, nullptr, cs->hInstance, nullptr);
+        HWND hdrAi = CreateWindowExW(0, L"STATIC", L"AI", WS_CHILD | WS_VISIBLE, S(398), S(54), S(40), S(20), hwnd, nullptr, cs->hInstance, nullptr);
+        setFont(hdrPos); setFont(hdrNat); setFont(hdrName); setFont(hdrAi);
 
         const std::array<const wchar_t*, 6> defaultNames = {
             L"Commander (You)", L"Napoleon", L"Wellington", L"Bismarck", L"Tokugawa", L"Garibaldi"
         };
 
-        int y = 60;
+        int y = 78;
+        const int nationCount = (st->world && !st->world->nationalities.empty())
+            ? static_cast<int>(st->world->nationalities.size()) : 0;
+
         for (int i = 0; i < 6; ++i) {
             std::wstring lbl = L"P" + std::to_wstring(i + 1) + L":";
-            if (st->world && static_cast<std::size_t>(i) < st->world->nationalities.size()) {
-                lbl += L" " + utf8ToWide(st->world->nationalities[static_cast<std::size_t>(i)].name);
-            }
             st->rowLabels[static_cast<std::size_t>(i)] = CreateWindowExW(0, L"STATIC", lbl.c_str(),
-                WS_CHILD | WS_VISIBLE, S(18), S(y + 4), S(152), S(24), hwnd, nullptr, cs->hInstance, nullptr);
+                WS_CHILD | WS_VISIBLE, S(18), S(y + 4), S(34), S(24), hwnd, nullptr, cs->hInstance, nullptr);
             setFont(st->rowLabels[static_cast<std::size_t>(i)]);
+
+            st->nationCombos[static_cast<std::size_t>(i)] = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
+                S(56), S(y), S(150), S(200), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NATION_BASE + i)), cs->hInstance, nullptr);
+            setFont(st->nationCombos[static_cast<std::size_t>(i)]);
+            if (nationCount > 0) {
+                for (const auto& nat : st->world->nationalities) {
+                    std::wstring nw = utf8ToWide(nat.name);
+                    SendMessageW(st->nationCombos[static_cast<std::size_t>(i)], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(nw.c_str()));
+                }
+                const int defSel = i % nationCount;
+                SendMessageW(st->nationCombos[static_cast<std::size_t>(i)], CB_SETCURSEL, static_cast<WPARAM>(defSel), 0);
+                st->prevNationSel[static_cast<std::size_t>(i)] = defSel;
+            }
 
             st->nameEdits[static_cast<std::size_t>(i)] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defaultNames[static_cast<std::size_t>(i)],
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-                S(175), S(y), S(195), S(28), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NAME_BASE + i)), cs->hInstance, nullptr);
+                S(214), S(y), S(176), S(28), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NAME_BASE + i)), cs->hInstance, nullptr);
             setFont(st->nameEdits[static_cast<std::size_t>(i)]);
 
             st->aiChecks[static_cast<std::size_t>(i)] = CreateWindowExW(0, L"BUTTON", L"AI",
                 WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-                S(382), S(y + 2), S(60), S(24), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AI_BASE + i)), cs->hInstance, nullptr);
+                S(398), S(y + 2), S(56), S(24), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AI_BASE + i)), cs->hInstance, nullptr);
             setFont(st->aiChecks[static_cast<std::size_t>(i)]);
             SendMessageW(st->aiChecks[static_cast<std::size_t>(i)], BM_SETCHECK, (i == 0) ? BST_UNCHECKED : BST_CHECKED, 0);
 
             y += 36;
         }
 
-        st->goalsCheck = CreateWindowExW(0, L"BUTTON", L"Enable Secret Victory Goals (uncheck for World Domination)",
+        // Game-mode checkboxes: both OFF by default
+        st->goalsCheck = CreateWindowExW(0, L"BUTTON", L"Enable Secret Victory Goals (unchecked = World Domination)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             S(18), S(y + 8), S(440), S(26), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GOALS_CHECK)), cs->hInstance, nullptr);
         setFont(st->goalsCheck);
-        SendMessageW(st->goalsCheck, BM_SETCHECK, BST_CHECKED, 0);
+        SendMessageW(st->goalsCheck, BM_SETCHECK, BST_UNCHECKED, 0);
 
-        st->claimCheck = CreateWindowExW(0, L"BUTTON", L"Choose starting countries turn-by-turn (classic Risk draft)",
+        st->claimCheck = CreateWindowExW(0, L"BUTTON", L"Draft starting territories turn-by-turn (unchecked = random map)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
             S(18), S(y + 38), S(440), S(26), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLAIM_CHECK)), cs->hInstance, nullptr);
         setFont(st->claimCheck);
-        SendMessageW(st->claimCheck, BM_SETCHECK, BST_CHECKED, 0);
+        SendMessageW(st->claimCheck, BM_SETCHECK, BST_UNCHECKED, 0);
 
         HWND btnStart = CreateWindowExW(0, L"BUTTON", L"Start Game",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
-            S(225), S(y + 76), S(110), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_START_BTN)), cs->hInstance, nullptr);
+            S(240), S(y + 76), S(108), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_START_BTN)), cs->hInstance, nullptr);
         setFont(btnStart);
 
         HWND btnCancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
-            S(345), S(y + 76), S(105), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CANCEL_BTN)), cs->hInstance, nullptr);
+            S(356), S(y + 76), S(100), S(34), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CANCEL_BTN)), cs->hInstance, nullptr);
         setFont(btnCancel);
 
         st->updateRowEnabled();
@@ -196,6 +246,8 @@ LRESULT CALLBACK newGameDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         const int code = HIWORD(wParam);
         if (id == IDC_COUNT_COMBO && code == CBN_SELCHANGE && st) {
             st->updateRowEnabled();
+        } else if (id >= IDC_NATION_BASE && id < IDC_NATION_BASE + 6 && code == CBN_SELCHANGE && st) {
+            st->handleNationChanged(id - IDC_NATION_BASE);
         } else if (id == IDC_START_BTN && st) {
             st->collectResult();
             st->accepted = true;
@@ -259,8 +311,8 @@ bool showNewGameDialog(
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     }
 
-    const int dlgW = state.dip(480);
-    const int dlgH = state.dip(442);
+    const int dlgW = state.dip(488);
+    const int dlgH = state.dip(466);
 
     RECT anchorRc = workArea;
     if (owner && !IsIconic(owner)) {

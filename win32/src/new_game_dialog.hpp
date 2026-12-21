@@ -14,8 +14,8 @@ namespace ksirk::win32 {
 
 struct NewGameOptions {
     std::vector<ksirk::core::PlayerConfig> players;
-    bool useGoals = true;
-    bool claimCountriesManually = true;
+    bool useGoals = false;
+    bool claimCountriesManually = false;
 };
 
 // Displays a native modal Win32 New Game configuration dialog.
