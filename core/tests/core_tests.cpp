@@ -478,6 +478,32 @@ void testClaimCountriesDraftMode()
     CHECK(engine.phase() == GamePhase::InitialDistribution);
     // After claiming 11 (or 10) countries, player 0 has 25 - 11 = 14 armies left to place!
     CHECK(engine.players()[0].availableArmies == 14);
+
+    // Verify manual placement + right-click undo + explicit finishPlacement
+    int p0Country = -1;
+    for (const auto& c : engine.countries()) {
+        if (c.ownerPlayerId == 0) { p0Country = c.countryIndex; break; }
+    }
+    CHECK(p0Country >= 0);
+    const std::uint32_t startArmies = engine.countries()[static_cast<std::size_t>(p0Country)].armies;
+    // Cannot remove before placing anything
+    CHECK(!engine.removePlacedArmies(0, p0Country, 1));
+    // Place all 14 without autoAdvance -> stays in InitialDistribution with 0 left!
+    CHECK(engine.placeArmies(0, p0Country, 14, /*autoAdvance=*/false));
+    CHECK(engine.phase() == GamePhase::InitialDistribution);
+    CHECK(engine.currentPlayerId() == 0);
+    CHECK(engine.players()[0].availableArmies == 0);
+    CHECK(engine.placedThisRound(p0Country) == 14);
+    // Remove 3 back to pool
+    CHECK(engine.removePlacedArmies(0, p0Country, 3));
+    CHECK(engine.players()[0].availableArmies == 3);
+    CHECK(engine.countries()[static_cast<std::size_t>(p0Country)].armies == startArmies + 11);
+    // Cannot finishPlacement while armies remain
+    CHECK(!engine.finishPlacement(0));
+    // Re-place final 3 and finishPlacement explicitly -> advances to player 1!
+    CHECK(engine.placeArmies(0, p0Country, 3, /*autoAdvance=*/false));
+    CHECK(engine.finishPlacement(0));
+    CHECK(engine.currentPlayerId() == 1);
 }
 
 } // namespace

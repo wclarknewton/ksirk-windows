@@ -134,7 +134,10 @@ public:
 
     // Actions
     bool claimCountry(int playerId, int countryIndex);
-    bool placeArmies(int playerId, int countryIndex, std::uint32_t count);
+    bool placeArmies(int playerId, int countryIndex, std::uint32_t count, bool autoAdvance = true);
+    bool removePlacedArmies(int playerId, int countryIndex, std::uint32_t count);
+    bool finishPlacement(int playerId);
+    std::uint32_t placedThisRound(int countryIndex) const;
     AttackOutcome attack(
         int fromCountryIndex,
         int toCountryIndex,
@@ -154,6 +157,7 @@ private:
     WorldDefinition m_world;
     std::vector<PlayerState> m_players;
     std::vector<CountryState> m_countries;
+    std::vector<std::uint32_t> m_placedThisRound;
     Dice m_dice;
     IGameObserver* m_observer = nullptr;
 

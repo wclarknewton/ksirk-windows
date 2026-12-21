@@ -73,6 +73,7 @@ bool GameEngine::startNewGame(
 
     const std::size_t nCountries = m_world.countries.size();
     m_countries.resize(nCountries);
+    m_placedThisRound.assign(nCountries, 0u);
 
     // KsirK's exact initial army pool (kgamewin.cpp:1233):
     //   initialTotal = floor(nbCountries * 2.5 / nbPlayers)
@@ -357,6 +358,7 @@ bool GameEngine::claimCountry(int playerId, int countryIndex)
         }
         if (firstDeploy >= 0) {
             m_currentPlayerId = firstDeploy;
+            m_placedThisRound.assign(m_countries.size(), 0u);
             setPhase(GamePhase::InitialDistribution);
         } else {
             m_currentPlayerId = 0;
@@ -369,7 +371,16 @@ bool GameEngine::claimCountry(int playerId, int countryIndex)
     return true;
 }
 
-bool GameEngine::placeArmies(int playerId, int countryIndex, std::uint32_t count)
+std::uint32_t GameEngine::placedThisRound(int countryIndex) const
+{
+    if (!isValidCountry(countryIndex)
+        || static_cast<std::size_t>(countryIndex) >= m_placedThisRound.size()) {
+        return 0;
+    }
+    return m_placedThisRound[static_cast<std::size_t>(countryIndex)];
+}
+
+bool GameEngine::placeArmies(int playerId, int countryIndex, std::uint32_t count, bool autoAdvance)
 {
     if (m_phase != GamePhase::InitialDistribution && m_phase != GamePhase::DistributeArmies) {
         return false;
@@ -386,35 +397,83 @@ bool GameEngine::placeArmies(int playerId, int countryIndex, std::uint32_t count
 
     country.armies += count;
     player.availableArmies -= count;
+    if (m_placedThisRound.size() == m_countries.size()) {
+        m_placedThisRound[static_cast<std::size_t>(countryIndex)] += count;
+    }
 
     if (m_observer) {
         m_observer->onArmiesChanged(countryIndex, country.ownerPlayerId, country.armies);
     }
 
-    if (player.availableArmies == 0) {
-        if (m_phase == GamePhase::InitialDistribution) {
-            // Find next player who still has initial armies to place.
-            int nextPlayer = -1;
-            for (std::size_t step = 1; step <= m_players.size(); ++step) {
-                int candidate = static_cast<int>((m_currentPlayerId + step) % m_players.size());
-                if (m_players[candidate].alive && m_players[candidate].availableArmies > 0) {
-                    nextPlayer = candidate;
-                    break;
-                }
-            }
-            if (nextPlayer >= 0) {
-                m_currentPlayerId = nextPlayer;
-                setPhase(GamePhase::InitialDistribution);
-            } else {
-                // Everyone finished initial distribution; player 0 begins turn 1 attacks.
-                m_currentPlayerId = 0;
-                setPhase(GamePhase::SelectAttack);
-            }
-        } else {
-            setPhase(GamePhase::SelectAttack);
-        }
+    if (autoAdvance && player.availableArmies == 0) {
+        finishPlacement(playerId);
     }
 
+    return true;
+}
+
+bool GameEngine::removePlacedArmies(int playerId, int countryIndex, std::uint32_t count)
+{
+    if (m_phase != GamePhase::InitialDistribution && m_phase != GamePhase::DistributeArmies) {
+        return false;
+    }
+    if (playerId != m_currentPlayerId || !isValidCountry(countryIndex) || count == 0) {
+        return false;
+    }
+    if (m_placedThisRound.size() != m_countries.size()) {
+        return false;
+    }
+    auto& player = m_players[playerId];
+    auto& country = m_countries[countryIndex];
+    auto& placed = m_placedThisRound[static_cast<std::size_t>(countryIndex)];
+
+    if (country.ownerPlayerId != playerId || count > placed || country.armies <= count) {
+        return false;
+    }
+
+    country.armies -= count;
+    placed -= count;
+    player.availableArmies += count;
+
+    if (m_observer) {
+        m_observer->onArmiesChanged(countryIndex, country.ownerPlayerId, country.armies);
+    }
+    return true;
+}
+
+bool GameEngine::finishPlacement(int playerId)
+{
+    if (m_phase != GamePhase::InitialDistribution && m_phase != GamePhase::DistributeArmies) {
+        return false;
+    }
+    if (playerId != m_currentPlayerId || !isValidPlayer(playerId)) {
+        return false;
+    }
+    if (m_players[playerId].availableArmies != 0) {
+        return false;
+    }
+
+    m_placedThisRound.assign(m_countries.size(), 0u);
+
+    if (m_phase == GamePhase::InitialDistribution) {
+        int nextPlayer = -1;
+        for (std::size_t step = 1; step <= m_players.size(); ++step) {
+            int candidate = static_cast<int>((m_currentPlayerId + step) % m_players.size());
+            if (m_players[candidate].alive && m_players[candidate].availableArmies > 0) {
+                nextPlayer = candidate;
+                break;
+            }
+        }
+        if (nextPlayer >= 0) {
+            m_currentPlayerId = nextPlayer;
+            setPhase(GamePhase::InitialDistribution);
+        } else {
+            m_currentPlayerId = 0;
+            setPhase(GamePhase::SelectAttack);
+        }
+    } else {
+        setPhase(GamePhase::SelectAttack);
+    }
     return true;
 }
 
@@ -599,6 +658,7 @@ bool GameEngine::endTurn()
     }
     m_currentPlayerId = next;
     m_shiftedThisTurn = false;
+    m_placedThisRound.assign(m_countries.size(), 0u);
     m_players[m_currentPlayerId].availableArmies = computeReinforcements(m_currentPlayerId);
     setPhase(GamePhase::DistributeArmies);
     return true;
@@ -656,6 +716,7 @@ bool GameEngine::restoreSnapshot(
     m_minInvasionArmies = snapshot.minInvasionArmies;
     m_players = snapshot.players;
     m_countries = snapshot.countries;
+    m_placedThisRound.assign(m_countries.size(), 0u);
 
     if (seed.has_value()) {
         m_dice = Dice(*seed);

@@ -403,8 +403,13 @@ struct AppState {
         const bool isPlacement = (phase == GamePhase::InitialDistribution || phase == GamePhase::DistributeArmies);
         const bool isAttack = (phase == GamePhase::SelectAttack);
         const bool isInvade = (phase == GamePhase::Invade);
+        const bool placementZeroLeft = isPlacement && pid >= 0
+            && static_cast<std::size_t>(pid) < engine.players().size()
+            && engine.players()[static_cast<std::size_t>(pid)].availableArmies == 0;
 
-        SetWindowTextW(btnAutoPlace, isClaim ? L"Auto-Claim" : L"Auto-Place");
+        if (isClaim) SetWindowTextW(btnAutoPlace, L"Auto-Claim");
+        else if (placementZeroLeft) SetWindowTextW(btnAutoPlace, L"Finish Deploy");
+        else SetWindowTextW(btnAutoPlace, L"Auto-Place");
         EnableWindow(btnAutoPlace, (human && (isClaim || isPlacement)) ? TRUE : FALSE);
         EnableWindow(diceCombo, (human && isAttack && !autoAttackActive) ? TRUE : FALSE);
         EnableWindow(autoAttackCheck, (human && isAttack) ? TRUE : FALSE);
@@ -447,8 +452,10 @@ struct AppState {
             sbRight = L"AI is taking its turn...";
         } else if (isClaim) {
             sbRight = L"Draft Phase: Click any unclaimed (?) territory to choose it as yours!";
+        } else if (placementZeroLeft) {
+            sbRight = L"All armies placed! Right-click a reinforced territory to take -1 back, or click Finish Deploy.";
         } else if (isPlacement) {
-            sbRight = L"Left-click YOUR golden-ringed territory (+1 army), Right-click (+5), or click Auto-Place.";
+            sbRight = L"Left-click YOUR golden-ringed territory (+1 army), Right-click to remove (-1), or click Auto-Place.";
         } else if (isInvade) {
             sbRight = L"Choose invasion armies and click Move.";
         } else if (isAttack) {
@@ -685,6 +692,37 @@ struct AppState {
         refreshUi();
     }
 
+    void promptFinishDeploymentIfReady()
+    {
+        if (!isCurrentPlayerHuman()) return;
+        const auto phase = engine.phase();
+        if (phase != GamePhase::InitialDistribution && phase != GamePhase::DistributeArmies) return;
+        const int pid = engine.currentPlayerId();
+        if (pid < 0 || engine.players()[static_cast<std::size_t>(pid)].availableArmies != 0) return;
+
+        // Refresh first so the player sees their final army on the map before the prompt
+        refreshUi();
+
+        const int choice = MessageBoxW(
+            mainHwnd,
+            L"All armies have been deployed!\n\n"
+            L"Are you finished deploying, or would you like to keep working on it?\n\n"
+            L"• Click YES to finish deployment and continue.\n"
+            L"• Click NO to keep adjusting (right-click a reinforced territory to remove an army).",
+            L"Finish Deployment?",
+            MB_YESNO | MB_ICONQUESTION);
+        if (choice == IDYES) {
+            if (engine.finishPlacement(pid)) {
+                appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(pid)].name) + L" finished deployment.");
+                view.selectedCountry = -1;
+                refreshUi();
+            }
+        } else {
+            customStatusHint = L"Still adjusting deployment — right-click a reinforced territory (-1) or click Finish Deploy.";
+            refreshUi();
+        }
+    }
+
     void handleMapClick(int countryIdx, bool rightClick)
     {
         customStatusHint.clear();
@@ -739,14 +777,36 @@ struct AppState {
                 refreshUi();
                 return;
             }
+            if (rightClick) {
+                if (engine.removePlacedArmies(pid, countryIdx, 1u)) {
+                    view.selectedCountry = countryIdx;
+                    appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(pid)].name)
+                        + L" removed -1 from "
+                        + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name));
+                    refreshUi();
+                } else {
+                    customStatusHint = L"No newly placed armies on "
+                        + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name)
+                        + L" to remove this round.";
+                    refreshUi();
+                }
+                return;
+            }
             const std::uint32_t avail = engine.players()[static_cast<std::size_t>(pid)].availableArmies;
-            const std::uint32_t toPlace = rightClick ? std::min<std::uint32_t>(5u, avail) : 1u;
-            if (engine.placeArmies(pid, countryIdx, toPlace)) {
+            if (avail == 0) {
+                promptFinishDeploymentIfReady();
+                return;
+            }
+            if (engine.placeArmies(pid, countryIdx, 1u, /*autoAdvance=*/false)) {
                 view.selectedCountry = countryIdx;
                 appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(pid)].name)
-                    + L" deployed +" + std::to_wstring(toPlace) + L" on "
+                    + L" deployed +1 on "
                     + utf8ToWide(engine.world().countries[static_cast<std::size_t>(countryIdx)].name));
-                refreshUi();
+                if (engine.players()[static_cast<std::size_t>(pid)].availableArmies == 0) {
+                    promptFinishDeploymentIfReady();
+                } else {
+                    refreshUi();
+                }
             }
             return;
         }
@@ -1296,15 +1356,37 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 && (app->engine.phase() == GamePhase::InitialDistribution
                     || app->engine.phase() == GamePhase::DistributeArmies)) {
                 const int pid = app->engine.currentPlayerId();
+                if (app->engine.players()[static_cast<std::size_t>(pid)].availableArmies == 0) {
+                    app->promptFinishDeploymentIfReady();
+                    return 0;
+                }
+                // Auto-place remaining armies, then ask confirmation before leaving deployment
                 while (app->engine.currentPlayerId() == pid
                     && (app->engine.phase() == GamePhase::InitialDistribution
-                        || app->engine.phase() == GamePhase::DistributeArmies)) {
-                    auto step = app->ai.step(app->engine);
-                    if (step.action != AiActionType::PlacedArmies) break;
-                    app->appendLog(L"Auto-placed +" + std::to_wstring(step.armyCount)
-                        + L" on " + utf8ToWide(app->engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name));
+                        || app->engine.phase() == GamePhase::DistributeArmies)
+                    && app->engine.players()[static_cast<std::size_t>(pid)].availableArmies > 0) {
+                    const auto availBefore = app->engine.players()[static_cast<std::size_t>(pid)].availableArmies;
+                    // Pick best border territory via a quick placement heuristic
+                    int bestIdx = -1;
+                    int bestEnemies = -1;
+                    for (const auto& c : app->engine.countries()) {
+                        if (c.ownerPlayerId != pid) continue;
+                        int enemyNbs = 0;
+                        for (int nb : app->engine.world().countries[static_cast<std::size_t>(c.countryIndex)].neighbourIndices) {
+                            if (app->engine.countries()[static_cast<std::size_t>(nb)].ownerPlayerId != pid) ++enemyNbs;
+                        }
+                        if (enemyNbs > bestEnemies) {
+                            bestEnemies = enemyNbs;
+                            bestIdx = c.countryIndex;
+                        }
+                    }
+                    if (bestIdx < 0) break;
+                    const std::uint32_t batch = std::min<std::uint32_t>(availBefore, std::max<std::uint32_t>(1u, (availBefore + 2u) / 3u));
+                    if (!app->engine.placeArmies(pid, bestIdx, batch, /*autoAdvance=*/false)) break;
+                    app->appendLog(L"Auto-placed +" + std::to_wstring(batch)
+                        + L" on " + utf8ToWide(app->engine.world().countries[static_cast<std::size_t>(bestIdx)].name));
                 }
-                app->refreshUi();
+                app->promptFinishDeploymentIfReady();
             }
             return 0;
         case IDC_GOAL_BTN:
@@ -1339,8 +1421,9 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 L"KsirK — Native Windows Controls Guide:\n\n"
                 L"1. Deployment / Reinforcements:\n"
                 L"   • Your territories are highlighted with golden rings.\n"
-                L"   • Left-click any of your territories to deploy +1 army (Right-click for +5).\n"
-                L"   • Or click Auto-Place to deploy remaining armies automatically.\n\n"
+                L"   • Left-click your territory to place +1 army.\n"
+                L"   • Right-click a territory you reinforced this round to take -1 army back.\n"
+                L"   • When all armies are placed, a confirmation prompt asks if you're done or want to keep adjusting.\n\n"
                 L"2. Attacking:\n"
                 L"   • Click one of your territories with 2+ armies (highlights gold).\n"
                 L"   • Valid enemy targets glow red — click any red territory to attack!\n"
