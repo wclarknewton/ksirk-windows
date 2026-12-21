@@ -583,6 +583,9 @@ struct AppState {
             return;
         }
         SendMessageW(logList, LB_RESETCONTENT, 0, 0);
+        appendLog(renderer.isUsingVectorSvg()
+            ? L"Renderer: GPU Direct2D Vector SVG (pool.svg)"
+            : L"Renderer: Raster fallback (map.png)");
         if (opts.claimCountriesManually) {
             appendLog(L"New game (" + std::to_wstring(opts.players.size())
                 + L" players): Draft mode! Click any unclaimed (?) territory to claim it.");

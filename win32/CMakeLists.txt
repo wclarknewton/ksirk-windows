@@ -36,7 +36,10 @@ target_compile_definitions(ksirk-win32 PRIVATE
 target_link_libraries(ksirk-win32 PRIVATE
     ksirk_core
     d2d1
+    d3d11
+    dxgi
     dwrite
+    shlwapi
     windowscodecs
     ole32
     comctl32

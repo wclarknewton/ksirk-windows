@@ -7,8 +7,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <d2d1.h>
+#include <d2d1_3.h>
+#include <d2d1svg.h>
+#include <d3d11.h>
 #include <dwrite.h>
+#include <dxgi1_2.h>
 
 #include <array>
 #include <cstdint>
@@ -88,6 +91,8 @@ public:
         const std::filesystem::path& mapMaskPath,
         int countryCount);
 
+    bool isUsingVectorSvg() const { return m_mapSvgDoc != nullptr; }
+
     void markOverlayDirty() { m_overlayDirty = true; }
 
     std::optional<D2D1_POINT_2F> clientToMap(float clientX, float clientY) const;
@@ -100,10 +105,17 @@ public:
 private:
     bool ensureDeviceResources();
     void discardDeviceResources();
-    ID2D1Bitmap* loadBitmapFromFile(const std::filesystem::path& imagePath);
-    void reloadSkinDeviceBitmaps();
+    bool createSwapChainTarget();
+    ID2D1Bitmap1* loadBitmapFromFile(const std::filesystem::path& imagePath);
+    bool loadMapSvgFromFile(const std::filesystem::path& svgPath);
+    void ensureVectorMapCache(const D2D1_RECT_F& dst);
+    void reloadSkinDeviceAssets();
     void rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, const RenderViewState& view);
+
     void drawNationalityFlag(const std::string& nationality, D2D1_POINT_2F anchor, float scale);
+    void drawVectorCannon(D2D1_POINT_2F center, PlayerColor accent, float scale);
+    void drawVectorCavalry(D2D1_POINT_2F center, PlayerColor accent, float scale);
+    void drawVectorInfantry(D2D1_POINT_2F center, PlayerColor accent, float scale);
     void drawDie(D2D1_RECT_F rc, int value, bool isAttacker, int outcomeSign);
     void drawBattleBanner(const ksirk::core::GameEngine& engine, const BattleBannerState& banner);
     void createFonts();
@@ -111,7 +123,10 @@ private:
 
     HWND m_hwnd = nullptr;
     float m_dpiScale = 1.0f;
-    ID2D1Factory* m_d2dFactory = nullptr;
+    UINT m_clientWidth = 800;
+    UINT m_clientHeight = 600;
+
+    ID2D1Factory6* m_d2dFactory = nullptr;
     ID2D1StrokeStyle* m_dashedStroke = nullptr;
     IDWriteFactory* m_dwriteFactory = nullptr;
     IDWriteTextFormat* m_badgeFont = nullptr;
@@ -119,13 +134,22 @@ private:
     IDWriteTextFormat* m_bannerTitleFont = nullptr;
     IDWriteTextFormat* m_bannerSubFont = nullptr;
 
-    ID2D1HwndRenderTarget* m_renderTarget = nullptr;
-    ID2D1Bitmap* m_mapBitmap = nullptr;
-    ID2D1Bitmap* m_overlayBitmap = nullptr;
-    ID2D1Bitmap* m_infantryBitmap = nullptr;
-    ID2D1Bitmap* m_cavalryBitmap = nullptr;
-    ID2D1Bitmap* m_cannonBitmap = nullptr;
+    // Modern Direct3D 11 + DXGI + Direct2D 1.3 (ID2D1DeviceContext5 for native GPU SVG)
+    ID3D11Device* m_d3dDevice = nullptr;
+    ID3D11DeviceContext* m_d3dContext = nullptr;
+    IDXGISwapChain1* m_swapChain = nullptr;
+    ID2D1Device5* m_d2dDevice = nullptr;
+    ID2D1DeviceContext5* m_dc = nullptr;
+    ID2D1Bitmap1* m_targetBitmap = nullptr;
     ID2D1SolidColorBrush* m_brush = nullptr;
+
+    // Native vector SVG map + crisp resolution-matched GPU cache + raster fallback
+    ID2D1SvgDocument* m_mapSvgDoc = nullptr;
+    ID2D1Bitmap1* m_svgMapCache = nullptr;
+    UINT m_svgCacheW = 0;
+    UINT m_svgCacheH = 0;
+    ID2D1Bitmap1* m_fallbackMapBitmap = nullptr;
+    ID2D1Bitmap1* m_overlayBitmap = nullptr;
 
     std::filesystem::path m_skinDir;
     std::filesystem::path m_mapImagePath;
