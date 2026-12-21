@@ -34,6 +34,7 @@ constexpr int IDM_FILE_EXIT = 1004;
 constexpr int IDM_TURN_END = 1010;
 constexpr int IDM_TURN_AUTOPLACE = 1011;
 constexpr int IDM_TURN_GOAL = 1012;
+constexpr int IDM_VIEW_NUMBERS = 1015;
 constexpr int IDM_HELP_HOWTO = 1020;
 constexpr int IDM_HELP_ABOUT = 1021;
 
@@ -52,6 +53,8 @@ constexpr int IDC_AUTOATK_CHECK = 2012;
 
 constexpr UINT_PTR TIMER_AI_STEP = 1;
 constexpr UINT_PTR TIMER_CLEAR_BATTLE = 2;
+constexpr UINT_PTR TIMER_AUTO_ATTACK = 3;
+constexpr UINT_PTR TIMER_INVADE_PROMPT = 4;
 
 constexpr int kSidebarDipWidth = 380;
 
@@ -210,6 +213,13 @@ struct AppState {
 
     int pendingShiftFrom = -1;
     int pendingShiftTo = -1;
+    bool autoAttackActive = false;
+    int autoAttackFrom = -1;
+    int autoAttackTo = -1;
+    bool pendingInvadePrompt = false;
+    int pendingInvadeFrom = -1;
+    int pendingInvadeTo = -1;
+    UINT nextAiDelayMs = 320;
     bool mouseTracking = false;
     bool gameOverAnnounced = false;
     std::wstring customStatusHint;
@@ -289,6 +299,47 @@ struct AppState {
         return !engine.players()[static_cast<std::size_t>(pid)].isAI;
     }
 
+    void stopAutoAttack()
+    {
+        autoAttackActive = false;
+        autoAttackFrom = -1;
+        autoAttackTo = -1;
+        KillTimer(mainHwnd, TIMER_AUTO_ATTACK);
+        view.battleBanner.autoAttackRunning = false;
+    }
+
+    void clearBattleVisuals()
+    {
+        KillTimer(mainHwnd, TIMER_CLEAR_BATTLE);
+        view.battleFromCountry = -1;
+        view.battleToCountry = -1;
+        view.battleBanner.active = false;
+        view.battleBanner.autoAttackRunning = false;
+    }
+
+    void showBattleVisuals(int attackerPlayerId, int defenderPlayerId, const AttackOutcome& out, bool isAutoRunning, UINT clearAfterMs)
+    {
+        view.battleFromCountry = out.fromCountryIndex;
+        view.battleToCountry = out.toCountryIndex;
+
+        view.battleBanner.active = true;
+        view.battleBanner.attackerPlayerId = attackerPlayerId;
+        view.battleBanner.defenderPlayerId = defenderPlayerId;
+        view.battleBanner.fromCountryIndex = out.fromCountryIndex;
+        view.battleBanner.toCountryIndex = out.toCountryIndex;
+        view.battleBanner.attackerDice = out.combat.attackerDice;
+        view.battleBanner.defenderDice = out.combat.defenderDice;
+        view.battleBanner.attackerLosses = out.combat.attackerLosses;
+        view.battleBanner.defenderLosses = out.combat.defenderLosses;
+        view.battleBanner.conquered = out.combat.defenderConquered;
+        view.battleBanner.autoAttackRunning = isAutoRunning;
+
+        KillTimer(mainHwnd, TIMER_CLEAR_BATTLE);
+        if (clearAfterMs > 0) {
+            SetTimer(mainHwnd, TIMER_CLEAR_BATTLE, clearAfterMs, nullptr);
+        }
+    }
+
     void scheduleAiIfNeeded()
     {
         KillTimer(mainHwnd, TIMER_AI_STEP);
@@ -297,7 +348,7 @@ struct AppState {
         }
         if (!isCurrentPlayerHuman()) {
             const bool fast = (SendMessageW(fastAiCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            SetTimer(mainHwnd, TIMER_AI_STEP, fast ? 15 : 220, nullptr);
+            SetTimer(mainHwnd, TIMER_AI_STEP, fast ? 20u : nextAiDelayMs, nullptr);
         }
     }
 
@@ -306,7 +357,7 @@ struct AppState {
         view.battleFromCountry = fromIdx;
         view.battleToCountry = toIdx;
         KillTimer(mainHwnd, TIMER_CLEAR_BATTLE);
-        SetTimer(mainHwnd, TIMER_CLEAR_BATTLE, 900, nullptr);
+        SetTimer(mainHwnd, TIMER_CLEAR_BATTLE, 2000, nullptr);
     }
 
     void configureMoveSlider(bool active, int minVal, int maxVal, int initialVal, const std::wstring& caption)
@@ -395,9 +446,10 @@ struct AppState {
 
         SetWindowTextW(btnAutoPlace, isClaim ? L"Auto-Claim" : L"Auto-Place");
         EnableWindow(btnAutoPlace, (human && (isClaim || isPlacement)) ? TRUE : FALSE);
-        EnableWindow(diceCombo, (human && isAttack) ? TRUE : FALSE);
+        EnableWindow(diceCombo, (human && isAttack && !autoAttackActive) ? TRUE : FALSE);
         EnableWindow(autoAttackCheck, (human && isAttack) ? TRUE : FALSE);
-        EnableWindow(fortifyCheck, (human && isAttack && !engine.shiftedThisTurn()) ? TRUE : FALSE);
+        EnableWindow(fortifyCheck, (human && isAttack && !autoAttackActive && !engine.shiftedThisTurn()) ? TRUE : FALSE);
+        SetWindowTextW(btnEndTurn, autoAttackActive ? L"Stop Attack" : L"End Turn");
         EnableWindow(btnEndTurn, (human && isAttack) ? TRUE : FALSE);
         EnableWindow(btnGoal, (pid >= 0) ? TRUE : FALSE);
 
@@ -514,10 +566,16 @@ struct AppState {
 
     void startNewGameWithOptions(const NewGameOptions& opts)
     {
+        stopAutoAttack();
+        KillTimer(mainHwnd, TIMER_INVADE_PROMPT);
+        pendingInvadePrompt = false;
+        const bool keepNumbers = view.showArmyNumbers;
         view = RenderViewState{};
+        view.showArmyNumbers = keepNumbers;
         pendingShiftFrom = -1;
         pendingShiftTo = -1;
         gameOverAnnounced = false;
+        nextAiDelayMs = 320;
         customStatusHint.clear();
 
         if (!engine.startNewGame(loadedWorldDef, opts.players, opts.useGoals, std::nullopt, opts.claimCountriesManually)) {
@@ -536,66 +594,125 @@ struct AppState {
         refreshUi();
     }
 
-    void executeHumanAttack(int fromIdx, int toIdx)
+    void promptPendingInvasion()
     {
+        KillTimer(mainHwnd, TIMER_INVADE_PROMPT);
+        if (!pendingInvadePrompt || engine.phase() != GamePhase::Invade) {
+            pendingInvadePrompt = false;
+            return;
+        }
+        pendingInvadePrompt = false;
+        const int fromIdx = pendingInvadeFrom;
+        const int toIdx = pendingInvadeTo;
+        const std::uint32_t minM = engine.minInvasionArmies();
+        const std::uint32_t maxM = engine.maxInvasionArmies();
+        std::uint32_t chosen = maxM;
+        if (maxM > minM) {
+            chosen = showInvasionDialog(
+                mainHwnd,
+                hInstance,
+                uiFont,
+                boldFont,
+                engine.world().countries[static_cast<std::size_t>(fromIdx)].name,
+                engine.world().countries[static_cast<std::size_t>(toIdx)].name,
+                engine.countries()[static_cast<std::size_t>(fromIdx)].armies,
+                minM,
+                maxM);
+        }
+        if (engine.invade(chosen)) {
+            appendLog(L"Invaded " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(toIdx)].name)
+                + L" with " + std::to_wstring(chosen) + L" armies.");
+            view.selectedCountry = (engine.countries()[static_cast<std::size_t>(toIdx)].armies >= 2) ? toIdx : -1;
+        }
+        clearBattleVisuals();
+        refreshUi();
+    }
+
+    void runSingleHumanAttackRoll(int fromIdx, int toIdx)
+    {
+        if (!isCurrentPlayerHuman() || !engine.canAttack(fromIdx, toIdx)) {
+            stopAutoAttack();
+            refreshUi();
+            return;
+        }
+
         const int attackerId = engine.currentPlayerId();
+        const int defenderId = engine.countries()[static_cast<std::size_t>(toIdx)].ownerPlayerId;
         const bool autoAtk = (SendMessageW(autoAttackCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
         const int diceSel = static_cast<int>(SendMessageW(diceCombo, CB_GETCURSEL, 0, 0));
 
-        do {
-            if (!engine.canAttack(fromIdx, toIdx)) {
-                break;
-            }
-            const auto fromArmies = engine.countries()[static_cast<std::size_t>(fromIdx)].armies;
-            const auto toArmies = engine.countries()[static_cast<std::size_t>(toIdx)].armies;
-            unsigned int atkDice = std::min(3u, fromArmies - 1);
-            if (diceSel == 1) atkDice = std::min(3u, fromArmies - 1);
-            else if (diceSel == 2) atkDice = std::min(2u, fromArmies - 1);
-            else if (diceSel == 3) atkDice = 1u;
+        const auto fromArmies = engine.countries()[static_cast<std::size_t>(fromIdx)].armies;
+        const auto toArmies = engine.countries()[static_cast<std::size_t>(toIdx)].armies;
+        unsigned int atkDice = std::min(3u, fromArmies - 1);
+        if (diceSel == 1) atkDice = std::min(3u, fromArmies - 1);
+        else if (diceSel == 2) atkDice = std::min(2u, fromArmies - 1);
+        else if (diceSel == 3) atkDice = 1u;
 
-            const unsigned int defDice = AiController::chooseDefenseDice(toArmies);
-            auto outcome = engine.attack(fromIdx, toIdx, atkDice, defDice);
-            if (!outcome.valid) {
-                break;
-            }
-            triggerBattleArrow(outcome.fromCountryIndex, outcome.toCountryIndex);
-            logCombat(attackerId, outcome);
-        } while (autoAtk && engine.phase() == GamePhase::SelectAttack && engine.canAttack(fromIdx, toIdx));
+        const unsigned int defDice = AiController::chooseDefenseDice(toArmies);
+        auto outcome = engine.attack(fromIdx, toIdx, atkDice, defDice);
+        if (!outcome.valid) {
+            stopAutoAttack();
+            refreshUi();
+            return;
+        }
+
+        logCombat(attackerId, outcome);
 
         if (engine.phase() == GamePhase::Invade) {
-            // Render conquest immediately before showing modal Invasion dialog
+            stopAutoAttack();
             view.selectedCountry = toIdx;
+            showBattleVisuals(attackerId, defenderId, outcome, false, 0);
+            // Brief pause so the player sees the winning dice & CONQUERED banner before Invasion popup
+            pendingInvadePrompt = true;
+            pendingInvadeFrom = fromIdx;
+            pendingInvadeTo = toIdx;
+            SetTimer(mainHwnd, TIMER_INVADE_PROMPT, 850, nullptr);
             refreshUi();
+            return;
+        }
 
-            const std::uint32_t minM = engine.minInvasionArmies();
-            const std::uint32_t maxM = engine.maxInvasionArmies();
-            std::uint32_t chosen = maxM;
-            if (maxM > minM) {
-                chosen = showInvasionDialog(
-                    mainHwnd,
-                    hInstance,
-                    uiFont,
-                    boldFont,
-                    engine.world().countries[static_cast<std::size_t>(fromIdx)].name,
-                    engine.world().countries[static_cast<std::size_t>(toIdx)].name,
-                    engine.countries()[static_cast<std::size_t>(fromIdx)].armies,
-                    minM,
-                    maxM);
+        if (engine.phase() == GamePhase::GameOver) {
+            stopAutoAttack();
+            showBattleVisuals(attackerId, defenderId, outcome, false, 0);
+            refreshUi();
+            return;
+        }
+
+        if (autoAtk && engine.phase() == GamePhase::SelectAttack && engine.canAttack(fromIdx, toIdx)) {
+            autoAttackActive = true;
+            autoAttackFrom = fromIdx;
+            autoAttackTo = toIdx;
+            showBattleVisuals(attackerId, defenderId, outcome, true, 0);
+            // Paced delay between auto-attack rolls so the player can read every die & outcome
+            SetTimer(mainHwnd, TIMER_AUTO_ATTACK, 950, nullptr);
+        } else {
+            stopAutoAttack();
+            showBattleVisuals(attackerId, defenderId, outcome, false, 2200);
+            if (engine.countries()[static_cast<std::size_t>(fromIdx)].armies < 2) {
+                view.selectedCountry = -1;
             }
-            if (engine.invade(chosen)) {
-                appendLog(L"Invaded " + utf8ToWide(engine.world().countries[static_cast<std::size_t>(toIdx)].name)
-                    + L" with " + std::to_wstring(chosen) + L" armies.");
-                view.selectedCountry = (engine.countries()[static_cast<std::size_t>(toIdx)].armies >= 2) ? toIdx : -1;
-            }
-        } else if (engine.countries()[static_cast<std::size_t>(fromIdx)].armies < 2) {
-            view.selectedCountry = -1;
         }
         refreshUi();
+    }
+
+    void executeHumanAttack(int fromIdx, int toIdx)
+    {
+        stopAutoAttack();
+        runSingleHumanAttackRoll(fromIdx, toIdx);
     }
 
     void handleMapClick(int countryIdx, bool rightClick)
     {
         customStatusHint.clear();
+        if (pendingInvadePrompt) {
+            return;
+        }
+        if (autoAttackActive) {
+            stopAutoAttack();
+            customStatusHint = L"Auto-Attack halted.";
+            refreshUi();
+            return;
+        }
         if (!isCurrentPlayerHuman()) {
             return;
         }
@@ -762,30 +879,42 @@ struct AppState {
             KillTimer(mainHwnd, TIMER_AI_STEP);
             return;
         }
+        const bool fast = (SendMessageW(fastAiCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        nextAiDelayMs = 320;
         auto step = ai.step(engine);
         if (step.action == AiActionType::ClaimedCountry) {
             appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name)
                 + L" [AI] claimed "
                 + utf8ToWide(engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name));
+            nextAiDelayMs = 180;
         } else if (step.action == AiActionType::PlacedArmies) {
             appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name)
                 + L" [AI] reinforced "
                 + utf8ToWide(engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name)
                 + L" (+" + std::to_wstring(step.armyCount) + L")");
+            nextAiDelayMs = 260;
         } else if (step.action == AiActionType::Attacked && step.attackOutcome.valid) {
-            triggerBattleArrow(step.fromCountryIndex, step.toCountryIndex);
+            const int defOwner = (step.toCountryIndex >= 0)
+                ? engine.countries()[static_cast<std::size_t>(step.toCountryIndex)].ownerPlayerId : -1;
+            showBattleVisuals(step.playerId, defOwner, step.attackOutcome, false, fast ? 300 : 1800);
             logCombat(step.playerId, step.attackOutcome);
+            // Deliberate pause after AI battles so player can read the dice and outcome
+            nextAiDelayMs = 1150;
         } else if (step.action == AiActionType::Invaded) {
             appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name)
                 + L" [AI] moved " + std::to_wstring(step.armyCount) + L" into "
                 + utf8ToWide(engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name));
+            nextAiDelayMs = 450;
         } else if (step.action == AiActionType::Shifted) {
             appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name)
                 + L" [AI] fortified "
                 + utf8ToWide(engine.world().countries[static_cast<std::size_t>(step.toCountryIndex)].name)
                 + L" (+" + std::to_wstring(step.armyCount) + L")");
+            nextAiDelayMs = 380;
         } else if (step.action == AiActionType::EndedTurn) {
             appendLog(utf8ToWide(engine.players()[static_cast<std::size_t>(step.playerId)].name) + L" [AI] ended turn.");
+            clearBattleVisuals();
+            nextAiDelayMs = 350;
         }
         refreshUi();
     }
@@ -1043,6 +1172,10 @@ HMENU buildMainMenu()
     AppendMenuW(turnMenu, MF_STRING, IDM_TURN_END, L"&End Turn\tCtrl+E");
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(turnMenu), L"&Turn");
 
+    HMENU viewMenu = CreatePopupMenu();
+    AppendMenuW(viewMenu, MF_STRING | MF_UNCHECKED, IDM_VIEW_NUMBERS, L"Show Army &Numbers");
+    AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(viewMenu), L"&View");
+
     HMENU helpMenu = CreatePopupMenu();
     AppendMenuW(helpMenu, MF_STRING, IDM_HELP_HOWTO, L"&How to Play");
     AppendMenuW(helpMenu, MF_STRING, IDM_HELP_ABOUT, L"&About KsirK Win32");
@@ -1185,10 +1318,15 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (wParam == TIMER_AI_STEP) {
             app->handleAiTick();
         } else if (wParam == TIMER_CLEAR_BATTLE) {
-            KillTimer(hwnd, TIMER_CLEAR_BATTLE);
-            app->view.battleFromCountry = -1;
-            app->view.battleToCountry = -1;
+            app->clearBattleVisuals();
             InvalidateRect(app->mapHwnd, nullptr, FALSE);
+        } else if (wParam == TIMER_AUTO_ATTACK) {
+            KillTimer(hwnd, TIMER_AUTO_ATTACK);
+            if (app->autoAttackActive) {
+                app->runSingleHumanAttackRoll(app->autoAttackFrom, app->autoAttackTo);
+            }
+        } else if (wParam == TIMER_INVADE_PROMPT) {
+            app->promptPendingInvasion();
         }
         return 0;
 
@@ -1211,6 +1349,19 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         case IDM_FILE_EXIT:
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        case IDM_VIEW_NUMBERS: {
+            app->view.showArmyNumbers = !app->view.showArmyNumbers;
+            HMENU bar = GetMenu(hwnd);
+            CheckMenuItem(bar, IDM_VIEW_NUMBERS, MF_BYCOMMAND | (app->view.showArmyNumbers ? MF_CHECKED : MF_UNCHECKED));
+            InvalidateRect(app->mapHwnd, nullptr, FALSE);
+            return 0;
+        }
+        case IDC_AUTOATK_CHECK:
+            if (SendMessageW(app->autoAttackCheck, BM_GETCHECK, 0, 0) != BST_CHECKED && app->autoAttackActive) {
+                app->stopAutoAttack();
+                app->refreshUi();
+            }
             return 0;
         case IDC_FORTIFY_CHECK:
             app->view.showShiftTargets = (SendMessageW(app->fortifyCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -1259,7 +1410,14 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         case IDC_ENDTURN_BTN:
         case IDM_TURN_END:
+            if (app->autoAttackActive) {
+                app->stopAutoAttack();
+                app->customStatusHint = L"Auto-Attack stopped.";
+                app->refreshUi();
+                return 0;
+            }
             if (app->isCurrentPlayerHuman() && app->engine.phase() == GamePhase::SelectAttack) {
+                app->clearBattleVisuals();
                 app->view.selectedCountry = -1;
                 app->pendingShiftFrom = -1;
                 app->pendingShiftTo = -1;
@@ -1306,6 +1464,8 @@ LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (app) {
             KillTimer(hwnd, TIMER_AI_STEP);
             KillTimer(hwnd, TIMER_CLEAR_BATTLE);
+            KillTimer(hwnd, TIMER_AUTO_ATTACK);
+            KillTimer(hwnd, TIMER_INVADE_PROMPT);
             if (app->uiFont) DeleteObject(app->uiFont);
             if (app->boldFont) DeleteObject(app->boldFont);
             if (app->listFont) DeleteObject(app->listFont);
@@ -1397,7 +1557,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
 
     const auto mapImgPath = app.skinDir / "Images" / "map.png";
     const auto maskImgPath = app.skinDir / app.loadedWorldDef.mapMaskRelativePath;
-    if (!app.renderer.loadSkinBitmaps(mapImgPath, maskImgPath, static_cast<int>(app.loadedWorldDef.countries.size()))) {
+    if (!app.renderer.loadSkinBitmaps(app.skinDir, mapImgPath, maskImgPath, static_cast<int>(app.loadedWorldDef.countries.size()))) {
         MessageBoxW(hwnd, L"Failed to load map.png or map-mask.png via WIC/Direct2D.", L"KsirK Error", MB_OK | MB_ICONERROR);
         DestroyWindow(hwnd);
         CoUninitialize();

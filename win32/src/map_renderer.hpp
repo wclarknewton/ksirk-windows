@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace ksirk::win32 {
@@ -41,16 +42,32 @@ inline PlayerColor getPlayerColor(int playerId)
     return kPlayerPalette[static_cast<std::size_t>(playerId) % kPlayerPalette.size()];
 }
 
+struct BattleBannerState {
+    bool active = false;
+    int attackerPlayerId = -1;
+    int defenderPlayerId = -1;
+    int fromCountryIndex = -1;
+    int toCountryIndex = -1;
+    std::array<int, 3> attackerDice{-1, -1, -1};
+    std::array<int, 2> defenderDice{-1, -1};
+    std::uint32_t attackerLosses = 0;
+    std::uint32_t defenderLosses = 0;
+    bool conquered = false;
+    bool autoAttackRunning = false;
+};
+
 struct RenderViewState {
     int hoveredCountry = -1;
     int selectedCountry = -1;
     int battleFromCountry = -1;
     int battleToCountry = -1;
     bool showShiftTargets = false;
+    bool showArmyNumbers = false;
     bool isDragging = false;
     int dragFromCountry = -1;
     float dragCursorX = 0.0f;
     float dragCursorY = 0.0f;
+    BattleBannerState battleBanner;
 };
 
 class MapRenderer {
@@ -66,13 +83,13 @@ public:
     void setDpiScale(float dpiScale);
 
     bool loadSkinBitmaps(
+        const std::filesystem::path& skinDir,
         const std::filesystem::path& mapImagePath,
         const std::filesystem::path& mapMaskPath,
         int countryCount);
 
     void markOverlayDirty() { m_overlayDirty = true; }
 
-    // Convert window-client coordinates (px) to map-space coordinates (0..mapW, 0..mapH).
     std::optional<D2D1_POINT_2F> clientToMap(float clientX, float clientY) const;
     std::optional<int> hitTestClient(float clientX, float clientY) const;
 
@@ -83,9 +100,12 @@ public:
 private:
     bool ensureDeviceResources();
     void discardDeviceResources();
-    bool loadMapBitmapFromFile(const std::filesystem::path& imagePath);
+    ID2D1Bitmap* loadBitmapFromFile(const std::filesystem::path& imagePath);
+    void reloadSkinDeviceBitmaps();
     void rebuildOverlayBitmap(const ksirk::core::GameEngine& engine, const RenderViewState& view);
     void drawNationalityFlag(const std::string& nationality, D2D1_POINT_2F anchor, float scale);
+    void drawDie(D2D1_RECT_F rc, int value, bool isAttacker, int outcomeSign);
+    void drawBattleBanner(const ksirk::core::GameEngine& engine, const BattleBannerState& banner);
     void createFonts();
     D2D1_RECT_F computeMapDestRect() const;
 
@@ -96,16 +116,21 @@ private:
     IDWriteFactory* m_dwriteFactory = nullptr;
     IDWriteTextFormat* m_badgeFont = nullptr;
     IDWriteTextFormat* m_labelFont = nullptr;
+    IDWriteTextFormat* m_bannerTitleFont = nullptr;
+    IDWriteTextFormat* m_bannerSubFont = nullptr;
 
     ID2D1HwndRenderTarget* m_renderTarget = nullptr;
     ID2D1Bitmap* m_mapBitmap = nullptr;
     ID2D1Bitmap* m_overlayBitmap = nullptr;
+    ID2D1Bitmap* m_infantryBitmap = nullptr;
+    ID2D1Bitmap* m_cavalryBitmap = nullptr;
+    ID2D1Bitmap* m_cannonBitmap = nullptr;
     ID2D1SolidColorBrush* m_brush = nullptr;
 
+    std::filesystem::path m_skinDir;
     std::filesystem::path m_mapImagePath;
     ksirk::core::MapMask m_mapMask;
 
-    // Cached raw mask bytes (1 byte per pixel, 0..countryCount-1 or >=countryCount for ocean)
     int m_maskWidth = 0;
     int m_maskHeight = 0;
     std::vector<std::uint8_t> m_maskCache;
