@@ -105,6 +105,16 @@ cmake --build build-win32 -j
 
 Place the `skins/default` directory next to `ksirk-win32.exe` and double-click `ksirk-win32.exe` directly on any Windows 10 or Windows 11 PC.
 
+### Building the Windows Installer & Portable ZIP
+
+Install NSIS in MSYS2 UCRT64 (`pacman -S mingw-w64-ucrt-x86_64-nsis`), then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ksirk\win32\installer\build-package.ps1 -Version 1.0.0
+```
+
+This produces a ~1.3 MB per-user Windows Setup installer (`KsirK-Win32-1.0.0-Setup.exe`, no admin UAC required) and a ~1.4 MB portable archive (`KsirK-Win32-1.0.0-Portable.zip`) inside `release/`.
+
 ## License
 
 KsirK is licensed under the GNU General Public License (GPL v2 or later). See `COPYING` for details.
